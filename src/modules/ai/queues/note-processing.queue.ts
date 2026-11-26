@@ -61,6 +61,27 @@ export class NoteProcessingQueue implements OnModuleInit, OnModuleDestroy {
               maxRetriesPerRequest: null,
             });
 
+      // Make sure Redis is actually reachable before committing to BullMQ; otherwise jobs
+      // would sit in a queue nobody can read and notes would stay "queued" forever.
+      const probe = redisUrl
+        ? new IORedis(redisUrl, { lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 3000, retryStrategy: () => null })
+        : new IORedis({
+            host: redisHost,
+            port: parseInt(process.env.REDIS_PORT || '6379', 10),
+            password: process.env.REDIS_PASSWORD || undefined,
+            lazyConnect: true,
+            maxRetriesPerRequest: 1,
+            connectTimeout: 3000,
+            retryStrategy: () => null,
+          });
+      probe.on('error', () => undefined);
+      try {
+        await probe.connect();
+        await probe.ping();
+      } finally {
+        probe.disconnect();
+      }
+
       this.bullQueue = new Queue(QUEUE_NAME, { connection: makeConnection() });
       this.bullWorker = new Worker(
         QUEUE_NAME,

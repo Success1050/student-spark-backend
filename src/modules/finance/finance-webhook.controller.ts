@@ -29,19 +29,33 @@ export class FinanceWebhookController {
     @Res() res: Response,
     @Headers('x-paystack-signature') signature?: string,
   ) {
+    // Paystack signs every webhook with HMAC-SHA512 of the raw body using the SECRET key.
+    // Every request MUST carry a valid signature; otherwise anyone could POST a fake
+    // "charge.success" and mark fees / purchases / payouts as paid.
     const paystackSecret =
       process.env.PAYSTACK_SECRET_KEY || process.env.PAYSTACK_WEBHOOK_SECRET;
 
-    if (paystackSecret && signature) {
-      const hash = crypto
-        .createHmac('sha512', paystackSecret)
-        .update(JSON.stringify(req.body))
-        .digest('hex');
+    if (!paystackSecret) {
+      this.logger.error('Paystack webhook rejected: PAYSTACK_SECRET_KEY is not configured.');
+      return res
+        .status(HttpStatus.INTERNAL_SERVER_ERROR)
+        .json({ message: 'Webhook not configured' });
+    }
 
-      if (hash !== signature) {
-        this.logger.warn('Paystack Webhook signature mismatch.');
-        return res.status(HttpStatus.BAD_REQUEST).json({ message: 'Invalid signature' });
-      }
+    if (!signature || typeof signature !== 'string') {
+      this.logger.warn(`Paystack webhook rejected: missing signature (ip=${req.ip}).`);
+      return res.status(HttpStatus.UNAUTHORIZED).json({ message: 'Missing signature' });
+    }
+
+    const rawBody: Buffer | undefined = (req as any).rawBody;
+    const payload = rawBody && rawBody.length ? rawBody : Buffer.from(JSON.stringify(req.body ?? {}));
+    const expected = crypto.createHmac('sha512', paystackSecret).update(payload).digest('hex');
+
+    const expectedBuf = Buffer.from(expected, 'utf8');
+    const givenBuf = Buffer.from(signature.trim().toLowerCase(), 'utf8');
+    if (expectedBuf.length !== givenBuf.length || !crypto.timingSafeEqual(expectedBuf, givenBuf)) {
+      this.logger.warn(`Paystack webhook rejected: invalid signature (ip=${req.ip}).`);
+      return res.status(HttpStatus.UNAUTHORIZED).json({ message: 'Invalid signature' });
     }
 
     try {

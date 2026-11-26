@@ -43,14 +43,15 @@ fi
 pm2 save
 
 echo "Checking local health endpoint ($HEALTH_URL)..."
-for i in $(seq 1 15); do
-  if curl -fsS "$HEALTH_URL" > /dev/null; then
+for i in $(seq 1 30); do
+  if curl -fsS "$HEALTH_URL" > /dev/null 2>&1; then
     echo "Deploy successful! $APP_NAME is healthy."
     exit 0
   fi
-  sleep 1
+  sleep 2
 done
 
-echo "WARNING: $APP_NAME started, but health check did not respond within 15s."
+echo "WARNING: $APP_NAME started, but health check did not respond within 60s."
+echo "Check that PORT in .env matches HEALTH_URL ($HEALTH_URL)."
 pm2 logs "$APP_NAME" --lines 30 --nostream || true
 exit 1

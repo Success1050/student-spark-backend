@@ -7,7 +7,17 @@ import { TransformInterceptor } from './common/interceptors/transform.intercepto
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  app.use(json({ limit: '25mb' }));
+  app.use(
+    json({
+      limit: '25mb',
+      // Keep the exact bytes for webhook signature verification (Paystack HMAC).
+      verify: (req: any, _res, buf) => {
+        if (typeof req.originalUrl === 'string' && req.originalUrl.includes('webhook')) {
+          req.rawBody = buf;
+        }
+      },
+    }),
+  );
   app.use(urlencoded({ extended: true, limit: '25mb' }));
   app.enableCors({ origin: '*' });
   app.useGlobalFilters(new AllExceptionsFilter());
