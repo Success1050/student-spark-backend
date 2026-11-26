@@ -23,7 +23,7 @@ git fetch origin "$BRANCH"
 git reset --hard "origin/$BRANCH"
 
 echo "[2/6] Installing dependencies..."
-npm ci --no-audit --no-fund
+npm ci --legacy-peer-deps --no-audit --no-fund
 
 echo "[3/6] Running Prisma migrations..."
 npx prisma migrate deploy
