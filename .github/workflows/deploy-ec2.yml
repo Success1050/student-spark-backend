@@ -14,6 +14,10 @@ jobs:
   build-check:
     name: Build & Typecheck
     runs-on: ubuntu-latest
+    env:
+      # prisma.config.ts requires DATABASE_URL to exist, but `prisma generate` and the
+      # build never connect to it, so a placeholder is enough in CI.
+      DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
 
     steps:
       - name: Checkout repository
