@@ -40,7 +40,11 @@ export class FinanceController {
     private readonly prisma: PrismaService,
   ) {}
 
-  private async resolveSchoolId(userId: string, explicitSchoolId?: string): Promise<{ schoolId: string; role: string }> {
+  private async resolveSchoolId(
+    userId: string,
+    explicitSchoolId?: string,
+    requestedStudentId?: string,
+  ): Promise<{ schoolId: string; role: string; resolvedStudentId?: string }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { schoolId: true, role: true },
@@ -54,7 +58,55 @@ export class FinanceController {
       if (!targetSchoolId) {
         throw new BadRequestException('Target schoolId is required.');
       }
-      return { schoolId: targetSchoolId, role: user.role };
+      return {
+        schoolId: targetSchoolId,
+        role: user.role,
+        resolvedStudentId: requestedStudentId,
+      };
+    }
+
+    if (user.role === 'PARENT') {
+      const links = await this.prisma.parentChildLink.findMany({
+        where: { parentId: userId },
+        include: {
+          student: { select: { id: true, schoolId: true } },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const matchedLink = requestedStudentId
+        ? links.find((l) => l.studentId === requestedStudentId)
+        : explicitSchoolId
+          ? links.find(
+              (l) =>
+                l.schoolId === explicitSchoolId ||
+                l.student.schoolId === explicitSchoolId,
+            ) || links[0]
+          : links[0];
+
+      if (requestedStudentId && !matchedLink) {
+        throw new ForbiddenException(
+          'You can only view or pay fees for your linked children.',
+        );
+      }
+
+      const resolvedSchoolId =
+        matchedLink?.schoolId ||
+        matchedLink?.student?.schoolId ||
+        explicitSchoolId ||
+        user.schoolId;
+
+      if (!resolvedSchoolId) {
+        throw new BadRequestException(
+          'No linked child institution found. Please link your child first.',
+        );
+      }
+
+      return {
+        schoolId: resolvedSchoolId,
+        role: user.role,
+        resolvedStudentId: matchedLink?.studentId || requestedStudentId,
+      };
     }
 
     if (!user.schoolId) {
@@ -65,7 +117,11 @@ export class FinanceController {
       throw new ForbiddenException('Cross-tenant access denied: You cannot access another institution.');
     }
 
-    return { schoolId: user.schoolId, role: user.role };
+    return {
+      schoolId: user.schoolId,
+      role: user.role,
+      resolvedStudentId: user.role === 'STUDENT' ? userId : requestedStudentId || userId,
+    };
   }
 
   // ============================================================================
@@ -73,12 +129,13 @@ export class FinanceController {
   // ============================================================================
 
   @Get('accounts')
-  @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'STUDENT', 'TEACHER', 'SUPER_ADMIN')
+  @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'STUDENT', 'PARENT', 'TEACHER', 'SUPER_ADMIN')
   async getPaymentAccounts(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
+    @Query('studentId') studentId?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
+    const ctx = await this.resolveSchoolId(userId, schoolId, studentId);
     return this.financeService.getPaymentAccounts(ctx.schoolId);
   }
 
@@ -340,27 +397,33 @@ export class FinanceController {
   // ============================================================================
 
   @Get('student/invoices')
-  @Roles('STUDENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async getStudentInvoices(
     @UserId() userId: string,
     @Query('studentId') studentId?: string,
     @Query('schoolId') schoolId?: string,
     @Query('status') status?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
-    const targetStudentId = (ctx.role === 'STUDENT' || !studentId) ? userId : studentId;
+    const ctx = await this.resolveSchoolId(userId, schoolId, studentId);
+    const targetStudentId =
+      ctx.role === 'STUDENT'
+        ? userId
+        : ctx.resolvedStudentId || studentId || userId;
     return this.financeService.getStudentInvoices(ctx.schoolId, targetStudentId, status);
   }
 
   @Get('student/clearance')
-  @Roles('STUDENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async getStudentClearance(
     @UserId() userId: string,
     @Query('studentId') studentId?: string,
     @Query('schoolId') schoolId?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
-    const targetStudentId = (ctx.role === 'STUDENT' || !studentId) ? userId : studentId;
+    const ctx = await this.resolveSchoolId(userId, schoolId, studentId);
+    const targetStudentId =
+      ctx.role === 'STUDENT'
+        ? userId
+        : ctx.resolvedStudentId || studentId || userId;
     return this.financeService.getStudentClearanceStatus(ctx.schoolId, targetStudentId);
   }
 
@@ -369,25 +432,23 @@ export class FinanceController {
   // ============================================================================
 
   @Post('paystack/init')
-  @Roles('STUDENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async initPaystackPayment(
     @UserId() userId: string,
     @Body() dto: InitOnlinePaymentDto,
     @Query('schoolId') schoolId?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
-    return this.financeService.initOnlinePayment(ctx.schoolId, userId, dto);
+    return this.financeService.initOnlinePayment(schoolId || '', userId, dto);
   }
 
   @Post('paystack/verify')
-  @Roles('STUDENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async verifyPaystackPayment(
     @UserId() userId: string,
     @Body() dto: VerifyOnlinePaymentDto,
     @Query('schoolId') schoolId?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
-    return this.financeService.verifyOnlinePayment(ctx.schoolId, userId, dto);
+    return this.financeService.verifyOnlinePayment(schoolId || '', userId, dto);
   }
 
   @Post('walk-in')
@@ -403,14 +464,13 @@ export class FinanceController {
   }
 
   @Post('transfer-evidence')
-  @Roles('STUDENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async submitTransferEvidence(
     @UserId() userId: string,
     @Body() dto: SubmitTransferEvidenceDto,
     @Query('schoolId') schoolId?: string,
   ) {
-    const ctx = await this.resolveSchoolId(userId, schoolId);
-    return this.financeService.submitTransferEvidence(ctx.schoolId, userId, dto);
+    return this.financeService.submitTransferEvidence(schoolId || '', userId, dto);
   }
 
   @Get('transfer-evidence/pending')

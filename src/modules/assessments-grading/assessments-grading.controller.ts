@@ -31,7 +31,7 @@ export class AssessmentsGradingController {
   ) {}
 
   @Get('schools/:schoolId/live-rankings')
-  @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getLiveRankings(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -61,7 +61,7 @@ export class AssessmentsGradingController {
   }
 
   @Get('schools/:schoolId/terms')
-  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN', 'STUDENT')
+  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN', 'STUDENT', 'PARENT')
   getSchoolTerms(@Param('schoolId') schoolId: string) {
     return this.gradingService.ensureDefaultTerms(schoolId);
   }
@@ -138,7 +138,7 @@ export class AssessmentsGradingController {
   }
 
   @Get('schools/:schoolId/calendar')
-  @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getSchoolAcademicCalendar(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -445,11 +445,12 @@ export class AssessmentsGradingController {
   }
 
   @Get('student/my-grades')
-  @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @Roles('STUDENT', 'PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getMyGrades(
     @UserId() userId: string,
     @Query('termId') termId?: string,
+    @Query('studentId') studentId?: string,
   ) {
-    return this.gradingService.getStudentGradesSummary(userId, termId);
+    return this.gradingService.getStudentGradesSummary(userId, termId, studentId);
   }
 }

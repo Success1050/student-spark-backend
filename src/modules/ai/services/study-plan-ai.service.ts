@@ -143,6 +143,7 @@ export class StudyPlanAiService {
 
     try {
       const raw = await this.openAiService.chatCompletion({
+        taskType: 'TUTOR',
         systemPrompt: `You are an expert academic study planner.
 Current WAT (Africa/Lagos, UTC+1) date: ${startDateStr}.
 Day 1 MUST start on ${startDateStr}, and each subsequent day increments the date by 1 day (YYYY-MM-DD).

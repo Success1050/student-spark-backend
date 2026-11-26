@@ -9,13 +9,19 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import * as crypto from 'crypto';
+import { MarketplaceService } from '../marketplace/marketplace.service.js';
+import { ReferralsWalletService } from '../referrals-wallet/referrals-wallet.service.js';
 import { FinanceService } from './finance.service.js';
 
 @Controller(['api/finance/paystack-webhook', 'finance/paystack-webhook', 'api/webhook/paystack', 'webhooks/paystack'])
 export class FinanceWebhookController {
   private readonly logger = new Logger(FinanceWebhookController.name);
 
-  constructor(private readonly financeService: FinanceService) {}
+  constructor(
+    private readonly financeService: FinanceService,
+    private readonly referralsWalletService: ReferralsWalletService,
+    private readonly marketplaceService: MarketplaceService,
+  ) {}
 
   @Post()
   async handleWebhook(
@@ -39,7 +45,29 @@ export class FinanceWebhookController {
     }
 
     try {
-      this.logger.log(`Received Paystack Webhook event: ${req.body?.event}`);
+      const eventName = String(req.body?.event || '');
+      const ref = String(req.body?.data?.reference || '');
+      this.logger.log(`Received Paystack Webhook event: ${eventName}`);
+
+      if (
+        eventName === 'transfer.success' ||
+        eventName === 'transfer.failed' ||
+        eventName === 'transfer.reversed'
+      ) {
+        const result =
+          await this.referralsWalletService.handlePaystackTransferWebhook(
+            req.body,
+          );
+        return res.status(HttpStatus.OK).json(result);
+      }
+
+      if (eventName === 'charge.success' && ref.startsWith('SSP-BOOK-')) {
+        const result = await this.marketplaceService.handlePaystackChargeWebhook(
+          req.body,
+        );
+        return res.status(HttpStatus.OK).json(result);
+      }
+
       const result = await this.financeService.handlePaystackWebhook(req.body);
       return res.status(HttpStatus.OK).json(result);
     } catch (err: any) {

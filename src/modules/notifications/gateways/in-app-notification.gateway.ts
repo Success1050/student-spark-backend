@@ -64,6 +64,12 @@ export class InAppNotificationGateway
     });
   }
 
+  /** Live progress of a background note summarization job (stage, %, pages, sections). */
+  emitNoteProgress(userId: string, payload: Record<string, unknown>) {
+    if (!this.server || !userId) return;
+    this.server.to(`user:${userId}`).emit('note:progress', payload);
+  }
+
   emitUnreadCount(userId: string, unreadCount: number) {
     if (!this.server || !userId) return;
     this.server.to(`user:${userId}`).emit('notification:unread_count', {

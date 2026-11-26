@@ -2844,7 +2844,37 @@ export class AssessmentsGradingService {
   /**
    * Student Academic Transcript / Terminal Results View
    */
-  async getStudentGradesSummary(studentUserId: string, termId?: string) {
+  async getStudentGradesSummary(
+    actorId: string,
+    termId?: string,
+    requestedStudentId?: string,
+  ) {
+    let studentUserId = actorId;
+    const caller = await this.prisma.user.findUnique({
+      where: { id: actorId },
+      select: { id: true, role: true },
+    });
+
+    if (caller?.role === 'PARENT' || requestedStudentId) {
+      const links = await this.prisma.parentChildLink.findMany({
+        where: { parentId: actorId },
+        orderBy: { createdAt: 'asc' },
+      });
+      const matched = requestedStudentId
+        ? links.find((l) => l.studentId === requestedStudentId)
+        : links[0];
+      if (matched) {
+        studentUserId = matched.studentId;
+      } else if (
+        requestedStudentId &&
+        (caller?.role === 'SCHOOL_ADMIN' ||
+          caller?.role === 'TEACHER' ||
+          caller?.role === 'SUPER_ADMIN')
+      ) {
+        studentUserId = requestedStudentId;
+      }
+    }
+
     const user = await this.prisma.user.findUnique({
       where: { id: studentUserId },
       select: {
@@ -3621,6 +3651,7 @@ export class AssessmentsGradingService {
     }
     if (
       user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'PARENT' &&
       user.schoolId &&
       user.schoolId !== schoolId
     ) {

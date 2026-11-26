@@ -597,6 +597,7 @@ Respond ONLY with a valid JSON array of 6 objects, with no markdown code blocks:
 ]`;
 
             const aiResp = await this.openaiService.chatCompletion({
+              taskType: 'QUIZ',
               userPrompt: aiPrompt,
               temperature: 0.7,
               maxTokens: 500,
@@ -692,6 +693,7 @@ Respond ONLY with a valid JSON array of 5 objects, no markdown:
 ]`;
 
             const aiResp = await this.openaiService.chatCompletion({
+              taskType: 'QUIZ',
               userPrompt: aiPrompt,
               temperature: 0.7,
               maxTokens: 500,
@@ -1058,6 +1060,7 @@ Return ONLY valid JSON matching this structure:
 ]`;
 
           const rawText = await this.openaiService.chatCompletion({
+            taskType: 'QUIZ',
             systemPrompt:
               'You are an expert university professor creating competitive, fair, 4-choice academic quiz battle questions. Always return raw JSON only.',
             userPrompt: prompt,

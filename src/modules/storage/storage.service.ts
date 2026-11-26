@@ -51,6 +51,36 @@ export class StorageService {
   }
 
   /**
+   * Uploads a (possibly very large) file from local disk using Cloudinary's chunked upload,
+   * so whole textbooks never have to be held in memory as a single Buffer.
+   */
+  async uploadLocalFile(
+    localPath: string,
+    fileName: string,
+    folder: 'notes' | 'past-questions' | 'marketplace' | 'report-cards' = 'notes',
+  ): Promise<{ filePath: string; publicUrl: string }> {
+    const cleanPublicId = fileName.replace(/\.pdf$/i, '');
+    return new Promise((resolve, reject) => {
+      cloudinary.uploader.upload_large(
+        localPath,
+        {
+          folder: `studentspark/${folder}`,
+          public_id: cleanPublicId,
+          resource_type: 'raw',
+          chunk_size: 20 * 1024 * 1024,
+        },
+        (error, result) => {
+          if (error || !result) {
+            this.logger.error('Cloudinary large upload error', error);
+            return reject(error ?? new Error('Cloudinary upload failed'));
+          }
+          resolve({ filePath: result.public_id, publicUrl: result.secure_url });
+        },
+      );
+    });
+  }
+
+  /**
    * Resolves a Cloudinary raw PDF URL into an accessible HTTPS download URL.
    * Existing uploads whose public_id ended with `.pdf` return HTTP 401 on direct
    * `res.cloudinary.com` delivery; `private_download_url` serves them with HTTP 200.

@@ -260,8 +260,11 @@ export class AttendanceController {
    * Student attendance overview across all enrolled subjects + active class PINs
    */
   @Get('student/me')
-  @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
-  getStudentOverview(@UserId() userId: string) {
-    return this.attendanceService.getStudentAttendanceOverview(userId);
+  @Roles('STUDENT', 'PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  getStudentOverview(
+    @UserId() userId: string,
+    @Query('studentId') studentId?: string,
+  ) {
+    return this.attendanceService.getStudentAttendanceOverview(userId, studentId);
   }
 }

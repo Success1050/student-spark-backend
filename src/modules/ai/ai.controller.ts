@@ -1,5 +1,19 @@
-import { Body, Controller, Post } from '@nestjs/common';
-import { NoteSummarizerService } from './services/note-summarizer.service.js';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  NOTE_MAX_UPLOAD_BYTES,
+  NOTE_UPLOAD_TMP_DIR,
+  NoteSummarizerService,
+} from './services/note-summarizer.service.js';
 import { StudyPlanAiService } from './services/study-plan-ai.service.js';
 import { QuizGeneratorAiService } from './services/quiz-generator-ai.service.js';
 import { PqPredictorAiService } from './services/pq-predictor-ai.service.js';
@@ -30,6 +44,53 @@ export class AiController {
     private readonly aiTutor: AiTutorService,
   ) {}
 
+  /**
+   * Streams the file straight to disk (no base64, no 25 MB JSON cap), creates the note in
+   * QUEUED state and returns immediately. Summarization runs as a background job.
+   */
+  @Post('notes/upload')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      // Multer streams the upload to disk (creates the dir if missing); mime type is tracked separately.
+      dest: NOTE_UPLOAD_TMP_DIR,
+      limits: { fileSize: NOTE_MAX_UPLOAD_BYTES },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype?: string },
+        cb: (error: Error | null, accept: boolean) => void,
+      ) => {
+        const ok = file.mimetype === 'application/pdf' || Boolean(file.mimetype?.startsWith('image/'));
+        cb(ok ? null : new BadRequestException('Only PDF or image files are supported'), ok);
+      },
+    }),
+  )
+  async uploadNoteMultipart(
+    @UploadedFile() file: { path: string; originalname?: string; mimetype?: string; size?: number } | undefined,
+    @Body() body: { title?: string; userId?: string; mimeType?: string; classId?: string; subjectId?: string },
+    @UserId() userId: string,
+  ) {
+    if (!file?.path) throw new BadRequestException('No file uploaded');
+    return this.noteSummarizer.enqueueNoteUpload({
+      userId: userId || body.userId || '',
+      title: body.title || file.originalname || 'Untitled note',
+      localFilePath: file.path,
+      mimeType: file.mimetype || body.mimeType,
+      classId: body.classId,
+      subjectId: body.subjectId,
+    });
+  }
+
+  @Get('notes/:id/status')
+  getNoteProcessingStatus(@Param('id') id: string, @UserId() userId: string) {
+    return this.noteSummarizer.getStatus(id, userId || undefined);
+  }
+
+  @Post('notes/:id/retry')
+  retryNoteProcessing(@Param('id') id: string, @UserId() userId: string) {
+    return this.noteSummarizer.retry(id, userId || undefined);
+  }
+
+  /** Legacy base64 JSON upload (older app builds). Now also returns immediately and runs in background. */
   @Post('upload-note')
   async uploadAndSummarizeNote(
     @Body() dto: UploadNoteAiDto,

@@ -1292,7 +1292,39 @@ export class AttendanceService {
    * 6. GET /attendance/student/me
    * Student attendance dashboard: overall eligibility, active class PINs, per-course stats & history
    */
-  async getStudentAttendanceOverview(studentId: string) {
+  async getStudentAttendanceOverview(
+    actorId: string,
+    requestedStudentId?: string,
+  ) {
+    let studentId = actorId;
+    let isParentView = false;
+
+    const caller = await this.prisma.user.findUnique({
+      where: { id: actorId },
+      select: { id: true, role: true },
+    });
+
+    if (caller?.role === 'PARENT' || requestedStudentId) {
+      const links = await this.prisma.parentChildLink.findMany({
+        where: { parentId: actorId },
+        orderBy: { createdAt: 'asc' },
+      });
+      const matched = requestedStudentId
+        ? links.find((l) => l.studentId === requestedStudentId)
+        : links[0];
+      if (matched) {
+        studentId = matched.studentId;
+        isParentView = true;
+      } else if (
+        requestedStudentId &&
+        (caller?.role === 'SCHOOL_ADMIN' ||
+          caller?.role === 'TEACHER' ||
+          caller?.role === 'SUPER_ADMIN')
+      ) {
+        studentId = requestedStudentId;
+      }
+    }
+
     const [user, studentProfile] = await Promise.all([
       this.prisma.user.findUnique({
         where: { id: studentId },
@@ -1780,6 +1812,9 @@ export class AttendanceService {
 
     return {
       enrolledInSchool: true,
+      isParentReadOnly: isParentView,
+      studentId,
+      studentName: user?.fullName || null,
       schoolName: school.name,
       institutionType: school.institutionType,
       isTertiary,
@@ -1791,7 +1826,7 @@ export class AttendanceService {
       eligibleCoursesCount,
       totalCoursesCount: subjectBreakdowns.length,
       classAttendance,
-      activePinSessions,
+      activePinSessions: isParentView ? [] : activePinSessions,
       subjects: subjectBreakdowns,
       dailyLogs,
       recentRecords,

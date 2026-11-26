@@ -164,14 +164,12 @@ export class AiTutorService {
     });
 
     try {
-      const response = await this.openAi.getClient().chat.completions.create({
-        model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
-        messages: messages as any,
+      const rawContent = await this.openAi.chatMessagesCompletion({
+        taskType: 'TUTOR',
+        messages,
         temperature: 0.6,
-        max_tokens: 1200,
+        maxTokens: 1200,
       });
-
-      const rawContent = response.choices[0]?.message?.content?.trim() || '';
 
       // Extract JSON suggestedFollowUps if present
       let answer = rawContent;

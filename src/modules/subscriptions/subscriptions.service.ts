@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { BillingCycle, SubscriptionPlanType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
 
 /**
  * Merged from studentspark_backend/AIRoutes/paystackRoute.js + plansActions.tsx
@@ -16,6 +17,8 @@ export class SubscriptionsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
+    @Optional()
+    private readonly entitlements?: SchoolEntitlementsService,
   ) {}
 
   async getSubscriptionPlans() {
@@ -34,6 +37,10 @@ export class SubscriptionsService {
       });
     }
 
+    const flags = this.entitlements
+      ? await this.entitlements.getBillingEnforcementFlags()
+      : { enforceIndependentSubscriptions: false };
+
     const colorMap: Record<string, string> = {
       free: '#64748b',
       premium: '#6366f1',
@@ -49,9 +56,21 @@ export class SubscriptionsService {
       string,
       {
         name: string;
+        description: string | null;
         color: string;
         icon: string;
         price: number;
+        yearlyPrice: number;
+        isDefaultFree: boolean;
+        billingEnforced: boolean;
+        enabledModules: string[];
+        dailyLimits: {
+          noteUpload: number;
+          studyPlan: number;
+          quizGenerate: number;
+          pqGenerate: number;
+          aiTutor: number;
+        };
         features: string[];
       }
     > = {};
@@ -59,9 +78,22 @@ export class SubscriptionsService {
     for (const plan of plans) {
       formatted[plan.code] = {
         name: plan.name,
+        description: plan.description || null,
         color: colorMap[plan.code] || '#6366f1',
         icon: iconMap[plan.code] || 'sparkles',
         price: plan.price,
+        yearlyPrice:
+          plan.yearlyPriceNaira > 0 ? plan.yearlyPriceNaira : plan.price * 9,
+        isDefaultFree: Boolean(plan.isDefaultFree),
+        billingEnforced: Boolean(flags.enforceIndependentSubscriptions),
+        enabledModules: plan.enabledModules || [],
+        dailyLimits: {
+          noteUpload: plan.dailyNoteLimit,
+          studyPlan: plan.dailyStudyPlanLimit,
+          quizGenerate: plan.dailyQuizLimit,
+          pqGenerate: plan.dailyPqLimit,
+          aiTutor: plan.dailyAiTutorLimit,
+        },
         features: plan.features.map((f) => f.feature),
       };
     }
@@ -74,7 +106,22 @@ export class SubscriptionsService {
       {
         code: 'free',
         name: 'Free Starter',
+        description: 'Essential study tools and national communities for independent learners.',
         price: 0,
+        yearlyPriceNaira: 0,
+        isDefaultFree: true,
+        enabledModules: [
+          'AI_STUDY_TOOLS',
+          'STUDY_PLANNER',
+          'STUDY_COMMUNITIES',
+          'ELIBRARY_MARKETPLACE',
+          'GAMES_ARCADE',
+        ],
+        dailyNoteLimit: 2,
+        dailyStudyPlanLimit: 1,
+        dailyQuizLimit: 2,
+        dailyPqLimit: 2,
+        dailyAiTutorLimit: 15,
         features: [
           '2 AI Note Summaries per day',
           '1 AI Study Plan per day',
@@ -86,7 +133,25 @@ export class SubscriptionsService {
       {
         code: 'premium',
         name: 'Premium Scholar',
+        description: 'Higher daily AI limits, Past Question Predictor, and Vision OCR.',
         price: 3000,
+        yearlyPriceNaira: 27000,
+        isDefaultFree: false,
+        enabledModules: [
+          'AI_STUDY_TOOLS',
+          'STUDY_PLANNER',
+          'PQ_PREDICTOR',
+          'VISION_OCR',
+          'STUDY_COMMUNITIES',
+          'ELIBRARY_MARKETPLACE',
+          'GAMES_ARCADE',
+          'INTER_SCHOOL_OLYMPIADS',
+        ],
+        dailyNoteLimit: 5,
+        dailyStudyPlanLimit: 3,
+        dailyQuizLimit: 5,
+        dailyPqLimit: 5,
+        dailyAiTutorLimit: 50,
         features: [
           '5 AI Note Summaries per day',
           '3 AI Study Plans per day',
@@ -98,7 +163,25 @@ export class SubscriptionsService {
       {
         code: 'pro',
         name: 'Unlimited Pro',
+        description: 'Unlimited AI Tutor, Vision OCR, PQ Predictions, and Olympiad access.',
         price: 5000,
+        yearlyPriceNaira: 45000,
+        isDefaultFree: false,
+        enabledModules: [
+          'AI_STUDY_TOOLS',
+          'STUDY_PLANNER',
+          'PQ_PREDICTOR',
+          'VISION_OCR',
+          'STUDY_COMMUNITIES',
+          'ELIBRARY_MARKETPLACE',
+          'GAMES_ARCADE',
+          'INTER_SCHOOL_OLYMPIADS',
+        ],
+        dailyNoteLimit: -1,
+        dailyStudyPlanLimit: -1,
+        dailyQuizLimit: -1,
+        dailyPqLimit: -1,
+        dailyAiTutorLimit: -1,
         features: [
           'Unlimited AI Note Summaries & Vision OCR',
           'Unlimited AI Study Plans & Smart Reminders',
@@ -117,7 +200,16 @@ export class SubscriptionsService {
           create: {
             code: item.code,
             name: item.name,
+            description: item.description,
             price: item.price,
+            yearlyPriceNaira: item.yearlyPriceNaira,
+            isDefaultFree: item.isDefaultFree,
+            enabledModules: item.enabledModules,
+            dailyNoteLimit: item.dailyNoteLimit,
+            dailyStudyPlanLimit: item.dailyStudyPlanLimit,
+            dailyQuizLimit: item.dailyQuizLimit,
+            dailyPqLimit: item.dailyPqLimit,
+            dailyAiTutorLimit: item.dailyAiTutorLimit,
             features: {
               create: item.features.map((feature) => ({ feature })),
             },
@@ -186,6 +278,8 @@ export class SubscriptionsService {
         subscriptionEnd,
       },
     });
+
+    this.entitlements?.invalidateUser(userId);
 
     const amountPaidKobo: number = Number(verifyData.data?.amount) || 0;
     if (updatedUser.referredById && amountPaidKobo > 0) {

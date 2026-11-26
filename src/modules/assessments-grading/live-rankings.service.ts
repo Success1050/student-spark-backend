@@ -276,7 +276,7 @@ export class LiveRankingsService {
       metricMode?: LiveRankingMetricMode;
       levelCode?: string;
     },
-  ) {
+  ): Promise<any> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       include: {
@@ -303,8 +303,22 @@ export class LiveRankingsService {
     const effectiveRole =
       user.memberships?.[0]?.role || user.role;
 
+    if (effectiveRole === 'PARENT') {
+      const childLink = await this.prisma.parentChildLink.findFirst({
+        where: {
+          parentId: userId,
+          OR: [{ schoolId }, { student: { schoolId } }],
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (childLink) {
+        return this.getLiveRankings(childLink.studentId, schoolId, query);
+      }
+    }
+
     if (
       effectiveRole !== 'SUPER_ADMIN' &&
+      effectiveRole !== 'PARENT' &&
       user.schoolId !== schoolId &&
       user.memberships.length === 0
     ) {

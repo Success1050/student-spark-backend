@@ -1704,6 +1704,7 @@ export class FinanceService {
           include: {
             feeItems: { orderBy: { sortOrder: 'asc' } },
             paymentAccount: true,
+            term: { select: { id: true, name: true } },
           },
         },
         payments: {
@@ -1720,6 +1721,43 @@ export class FinanceService {
       },
       orderBy: { createdAt: 'desc' },
     });
+  }
+
+  private async assertCanPayOrAccessStudentInvoice(
+    actorId: string,
+    invoice: { studentId: string; schoolId: string },
+  ): Promise<{ targetStudentId: string; isParentActor: boolean }> {
+    if (invoice.studentId === actorId) {
+      return { targetStudentId: invoice.studentId, isParentActor: false };
+    }
+
+    const parentLink = await this.prisma.parentChildLink.findFirst({
+      where: {
+        parentId: actorId,
+        studentId: invoice.studentId,
+      },
+      select: { id: true },
+    });
+    if (parentLink) {
+      return { targetStudentId: invoice.studentId, isParentActor: true };
+    }
+
+    const actor = await this.prisma.user.findUnique({
+      where: { id: actorId },
+      select: { role: true, schoolId: true },
+    });
+    if (
+      actor &&
+      (actor.role === 'SUPER_ADMIN' ||
+        ((actor.role === 'SCHOOL_ADMIN' || actor.role === 'SCHOOL_FINANCE') &&
+          actor.schoolId === invoice.schoolId))
+    ) {
+      return { targetStudentId: invoice.studentId, isParentActor: false };
+    }
+
+    throw new ForbiddenException(
+      'You are not authorized to pay or modify this student invoice.',
+    );
   }
 
   async getStudentClearanceStatus(schoolId: string, studentId: string) {
@@ -1840,7 +1878,7 @@ export class FinanceService {
   /**
    * Channel 1: Online Paystack Init
    */
-  async initOnlinePayment(schoolId: string, studentId: string, dto: InitOnlinePaymentDto) {
+  async initOnlinePayment(schoolId: string, actorId: string, dto: InitOnlinePaymentDto) {
     const invoice = await this.prisma.studentInvoice.findUnique({
       where: { id: dto.invoiceId },
       include: {
@@ -1849,12 +1887,10 @@ export class FinanceService {
       },
     });
 
-    if (!invoice || invoice.schoolId !== schoolId) {
+    if (!invoice || (schoolId && invoice.schoolId !== schoolId)) {
       throw new NotFoundException('Invoice not found');
     }
-    if (invoice.studentId !== studentId) {
-      throw new ForbiddenException('You cannot pay for another student invoice');
-    }
+    await this.assertCanPayOrAccessStudentInvoice(actorId, invoice);
     if (invoice.status === 'PAID' || invoice.balanceAmountKobo <= 0) {
       throw new BadRequestException('This invoice is already fully cleared.');
     }
@@ -1964,7 +2000,7 @@ export class FinanceService {
    */
   async verifyOnlinePayment(
     schoolId: string,
-    studentId: string,
+    actorId: string,
     dto: VerifyOnlinePaymentDto,
   ) {
     const invoice = await this.prisma.studentInvoice.findUnique({
@@ -1976,18 +2012,17 @@ export class FinanceService {
       },
     });
 
-    if (!invoice || invoice.schoolId !== schoolId) {
+    if (!invoice || (schoolId && invoice.schoolId !== schoolId)) {
       throw new NotFoundException('Invoice not found');
     }
-    if (invoice.studentId !== studentId) {
-      throw new ForbiddenException('You cannot verify payment for another student invoice.');
-    }
+    const { targetStudentId, isParentActor } =
+      await this.assertCanPayOrAccessStudentInvoice(actorId, invoice);
 
     const existingPayment = await this.prisma.financePayment.findFirst({
       where: {
         paystackReference: dto.paystackReference,
-        schoolId,
-        studentId,
+        schoolId: invoice.schoolId,
+        studentId: targetStudentId,
       },
       include: { receipt: true },
     });
@@ -2030,15 +2065,15 @@ export class FinanceService {
     const amountToCreditKobo = Math.min(verifiedAmountKobo, invoice.balanceAmountKobo);
 
     return this.applyPaymentSuccess({
-      schoolId,
-      studentId,
+      schoolId: invoice.schoolId,
+      studentId: targetStudentId,
       invoice,
       amountKobo: amountToCreditKobo,
       channel: 'PAYSTACK',
       reference: `PAY-${dto.paystackReference}`,
       paystackReference: dto.paystackReference,
-      actorId: studentId,
-      actorRole: 'STUDENT',
+      actorId,
+      actorRole: isParentActor ? 'PARENT' : 'STUDENT',
     });
   }
 
@@ -2162,7 +2197,7 @@ export class FinanceService {
    */
   async submitTransferEvidence(
     schoolId: string,
-    studentId: string,
+    actorId: string,
     dto: SubmitTransferEvidenceDto,
   ) {
     const invoice = await this.prisma.studentInvoice.findUnique({
@@ -2172,12 +2207,11 @@ export class FinanceService {
         student: { include: { studentProfile: true } },
       },
     });
-    if (!invoice || invoice.schoolId !== schoolId) {
+    if (!invoice || (schoolId && invoice.schoolId !== schoolId)) {
       throw new NotFoundException('Invoice not found');
     }
-    if (invoice.studentId !== studentId) {
-      throw new ForbiddenException('You cannot submit transfer evidence for another student invoice.');
-    }
+    const { targetStudentId } =
+      await this.assertCanPayOrAccessStudentInvoice(actorId, invoice);
 
     let proofImageUrl = dto.proofImageUrl;
     if (!proofImageUrl && dto.proofBase64) {
@@ -2203,7 +2237,7 @@ export class FinanceService {
     const evidence = await this.prisma.paymentEvidence.create({
       data: {
         invoiceId: dto.invoiceId,
-        studentId,
+        studentId: targetStudentId,
         payerName: dto.payerName.trim(),
         payerBankName: dto.payerBankName?.trim(),
         transferAmountKobo: Number(dto.transferAmountKobo) || invoice.balanceAmountKobo,
@@ -2229,14 +2263,14 @@ export class FinanceService {
 
     // Notify School Finance Officers
     const financeStaff = await this.prisma.user.findMany({
-      where: { schoolId, role: { in: ['SCHOOL_FINANCE', 'SCHOOL_ADMIN'] } },
+      where: { schoolId: invoice.schoolId, role: { in: ['SCHOOL_FINANCE', 'SCHOOL_ADMIN'] } },
       select: { id: true },
     });
 
     for (const staff of financeStaff) {
       void this.notifications.dispatchNotification({
         userId: staff.id,
-        schoolId,
+        schoolId: invoice.schoolId,
         title: '🏦 New Bank Transfer Proof Submitted',
         body: `${evidence.student.fullName} submitted ₦${(evidence.transferAmountKobo / 100).toLocaleString()} transfer proof for ${evidence.invoice.feeStructure.title}.`,
         category: 'FINANCE',

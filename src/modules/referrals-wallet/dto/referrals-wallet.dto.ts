@@ -3,6 +3,13 @@ export class ResolveAccountDto {
   bankCode: string;
 }
 
+export class SaveBankAccountDto {
+  bankCode: string;
+  bankName: string;
+  accountNumber: string;
+  accountName?: string;
+}
+
 export class WithdrawalRequestDto {
   userId?: string;
   amountKobo: number;
@@ -16,6 +23,7 @@ export class ProcessWithdrawalStatusDto {
   withdrawalId: string;
   action: 'APPROVE' | 'PAY' | 'REJECT';
   reason?: string;
+  payoutMode?: 'PAYSTACK' | 'MANUAL';
 }
 
 export class SimulateReferralRewardDto {

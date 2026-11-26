@@ -1,4 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import * as fs from 'fs';
 import { PrismaService } from '../../database/prisma.service.js';
 
 /**
@@ -26,7 +27,18 @@ export class NotesService {
     isClassNote: boolean;
     createdAt: Date;
     updatedAt: Date;
+    processingStatus?: string;
+    processingStage?: string | null;
+    processingProgress?: number;
+    processingError?: string | null;
+    pageCount?: number | null;
+    pagesProcessed?: number;
+    chunksTotal?: number;
+    chunksDone?: number;
+    sourceFilePath?: string | null;
+    usageRecordId?: string | null;
   }) {
+    const { sourceFilePath: _src, usageRecordId: _usage, ...publicNote } = note;
     const rawTopics = Array.isArray(note.listsOfTopic) ? note.listsOfTopic : [];
     const normalizedTopics = rawTopics.map((item: unknown, idx: number) => {
       if (typeof item === 'string') {
@@ -42,7 +54,18 @@ export class NotesService {
     });
 
     return {
-      ...note,
+      ...publicNote,
+      processing_status: note.processingStatus || 'READY',
+      processing: {
+        status: note.processingStatus || 'READY',
+        stage: note.processingStage ?? null,
+        progress: note.processingProgress ?? 100,
+        error: note.processingError ?? null,
+        pageCount: note.pageCount ?? null,
+        pagesProcessed: note.pagesProcessed ?? 0,
+        chunksTotal: note.chunksTotal ?? 0,
+        chunksDone: note.chunksDone ?? 0,
+      },
       user_id: note.userId,
       course_code: note.courseCode,
       file_url: note.fileUrl,
@@ -189,9 +212,17 @@ export class NotesService {
     if (noteId === 'sample-csc201-note') {
       return { deleted: true, id: noteId };
     }
+    const note = await this.prisma.note.findUnique({
+      where: { id: String(noteId) },
+      select: { sourceFilePath: true },
+    });
     await this.prisma.note.delete({
       where: { id: String(noteId) },
     });
+    // A note deleted while still queued/processing may leave its uploaded temp file behind.
+    if (note?.sourceFilePath) {
+      await fs.promises.unlink(note.sourceFilePath).catch(() => undefined);
+    }
     return { deleted: true, id: noteId };
   }
 }

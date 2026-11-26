@@ -383,13 +383,12 @@ export class PastQuestionsService {
     };
 
     let finalSolution: DepartmentalPqSolution = fallbackSolution;
-    const hasOpenAiKey =
-      Boolean(process.env.OPENAI_API_KEY) &&
-      process.env.OPENAI_API_KEY !== 'missing-openai-key';
+    const hasAiKey = await this.openAi.hasConfiguredKey('QUIZ');
 
-    if (hasOpenAiKey) {
+    if (hasAiKey) {
       try {
         const raw = await this.openAi.chatCompletion({
+          taskType: 'QUIZ',
           systemPrompt:
             'You are a top Nigerian University Senior Lecturer & Chief Examiner. Provide a crystal-clear, rigorous step-by-step model solution with Nigerian university marking-guide precision. Return strictly valid JSON with shape: {"overview": string, "steps": [{"stepNumber": number, "title": string, "explanation": string, "formulaOrKeyPoint": string}], "finalAnswer": string, "markingSchemeTips": string[], "commonMistakes": string[]}. No markdown code fences.',
           userPrompt: `Course: ${pq.courseCode} - ${pq.courseTitle} (${pq.levelCode}, ${pq.departmentName}, ${pq.academicYear} ${pq.semester} ${pq.examType})\n\nPast Question:\n${pq.questionText}`,

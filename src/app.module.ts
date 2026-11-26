@@ -5,6 +5,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { envConfig } from './config/index.js';
 import { PrismaModule } from './database/prisma.module.js';
+import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
 import { StorageModule } from './modules/storage/storage.module.js';
 import { UsageTrackingModule } from './modules/usage-tracking/usage-tracking.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
@@ -32,6 +33,7 @@ import { SugModule } from './modules/sug/sug.module.js';
 import { FinanceModule } from './modules/finance/finance.module.js';
 import { PromotionsModule } from './modules/promotions/promotions.module.js';
 import { TournamentsModule } from './modules/tournaments/tournaments.module.js';
+import { PortalsModule } from './modules/portals/portals.module.js';
 import { UserContextMiddleware } from './common/middleware/user-context.middleware.js';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor.js';
@@ -45,6 +47,7 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     ScheduleModule.forRoot(),
     // Core Global Infrastructure
     PrismaModule,
+    EntitlementsModule,
     StorageModule,
     UsageTrackingModule,
     NotificationsModule,
@@ -78,6 +81,7 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     FinanceModule,
     PromotionsModule,
     TournamentsModule,
+    PortalsModule,
   ],
   controllers: [AppController],
   providers: [

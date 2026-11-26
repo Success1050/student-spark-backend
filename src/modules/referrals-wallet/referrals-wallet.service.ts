@@ -11,6 +11,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import {
   ProcessWithdrawalStatusDto,
   ResolveAccountDto,
+  SaveBankAccountDto,
   SimulateReferralRewardDto,
   WithdrawalRequestDto,
 } from './dto/referrals-wallet.dto.js';
@@ -60,6 +61,178 @@ export class ReferralsWalletService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
   ) {}
+
+  private getPaystackSecret(): string | null {
+    const secret = process.env.PAYSTACK_SECRET_KEY?.trim();
+    if (
+      !secret ||
+      secret.includes('placeholder') ||
+      secret.includes('sample')
+    ) {
+      return null;
+    }
+    return secret;
+  }
+
+  private isPaystackLiveMode(): boolean {
+    const secret = this.getPaystackSecret();
+    return Boolean(
+      secret?.startsWith('sk_live_') || process.env.NODE_ENV === 'production',
+    );
+  }
+
+  /**
+   * Registers (or updates) a Paystack NUBAN Transfer Recipient so future withdrawals
+   * can be settled via the Paystack Transfers API.
+   */
+  async createOrUpdatePaystackRecipient(params: {
+    accountName: string;
+    accountNumber: string;
+    bankCode: string;
+    description?: string;
+  }): Promise<{ recipientCode: string; isSimulated: boolean }> {
+    const cleanAccount = params.accountNumber.replace(/\D/g, '');
+    const cleanBank = params.bankCode.trim();
+    const cleanName = params.accountName.trim() || 'StudentSpark User';
+    const fallbackCode = `RCP_TEST_${cleanBank}_${cleanAccount.slice(-4)}`;
+
+    const paystackSecret = this.getPaystackSecret();
+    if (!paystackSecret) {
+      if (this.isPaystackLiveMode()) {
+        throw new BadRequestException('Paystack secret key is not configured');
+      }
+      return { recipientCode: fallbackCode, isSimulated: true };
+    }
+
+    try {
+      const response = await axios.post(
+        'https://api.paystack.co/transferrecipient',
+        {
+          type: 'nuban',
+          name: cleanName,
+          account_number: cleanAccount,
+          bank_code: cleanBank,
+          currency: 'NGN',
+          description:
+            params.description || `StudentSpark Payout Recipient (${cleanName})`,
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${paystackSecret}`,
+            'Content-Type': 'application/json',
+          },
+          timeout: 10000,
+        },
+      );
+
+      const recipientCode = response.data?.data?.recipient_code;
+      if (response.data?.status && recipientCode) {
+        return { recipientCode, isSimulated: false };
+      }
+
+      const msg =
+        response.data?.message || 'Paystack did not return a recipient_code';
+      if (this.isPaystackLiveMode()) {
+        throw new BadRequestException(msg);
+      }
+      this.logger.warn(`Paystack transferrecipient fallback (${msg})`);
+      return { recipientCode: fallbackCode, isSimulated: true };
+    } catch (err: any) {
+      if (err instanceof BadRequestException) throw err;
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.message ||
+        'Failed to create Paystack transfer recipient';
+      if (this.isPaystackLiveMode()) {
+        throw new BadRequestException(errMsg);
+      }
+      this.logger.warn(
+        `Paystack transferrecipient simulated in non-live mode: ${errMsg}`,
+      );
+      return { recipientCode: fallbackCode, isSimulated: true };
+    }
+  }
+
+  /**
+   * Verifies a Nigerian NUBAN account, creates a Paystack Transfer Recipient, and saves both on the user's Wallet.
+   */
+  async saveBankAccountAndRecipient(userId: string, dto: SaveBankAccountDto) {
+    if (!userId) {
+      throw new BadRequestException('Authenticated user ID is required');
+    }
+
+    const cleanAccount = dto.accountNumber?.replace(/\D/g, '') || '';
+    const cleanBankCode = dto.bankCode?.trim();
+    const cleanBankName = dto.bankName?.trim();
+
+    if (cleanAccount.length !== 10 || !cleanBankCode || !cleanBankName) {
+      throw new BadRequestException(
+        'Valid 10-digit NUBAN account number, bank code, and bank name are required',
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    let resolvedName = dto.accountName?.trim();
+    if (!resolvedName) {
+      try {
+        const resolved = await this.resolveBankAccount({
+          accountNumber: cleanAccount,
+          bankCode: cleanBankCode,
+        });
+        if (resolved?.accountName) {
+          resolvedName = resolved.accountName;
+        }
+      } catch (err) {
+        if (this.isPaystackLiveMode()) {
+          throw err;
+        }
+      }
+    }
+
+    const finalAccountName =
+      resolvedName || user.fullName || user.username || 'StudentSpark User';
+
+    const { recipientCode, isSimulated } =
+      await this.createOrUpdatePaystackRecipient({
+        accountName: finalAccountName,
+        accountNumber: cleanAccount,
+        bankCode: cleanBankCode,
+        description: `StudentSpark Wallet Payout for ${finalAccountName}`,
+      });
+
+    const wallet = await this.prisma.wallet.upsert({
+      where: { userId },
+      create: {
+        userId,
+        bankCode: cleanBankCode,
+        bankName: cleanBankName,
+        accountNumber: cleanAccount,
+        accountName: finalAccountName,
+        paystackRecipientCode: recipientCode,
+      },
+      update: {
+        bankCode: cleanBankCode,
+        bankName: cleanBankName,
+        accountNumber: cleanAccount,
+        accountName: finalAccountName,
+        paystackRecipientCode: recipientCode,
+      },
+    });
+
+    return {
+      success: true,
+      bankName: wallet.bankName,
+      bankCode: wallet.bankCode,
+      accountNumber: wallet.accountNumber,
+      accountName: wallet.accountName,
+      paystackRecipientCode: wallet.paystackRecipientCode,
+      isSimulated,
+    };
+  }
 
   private maskEmail(email?: string | null): string {
     if (!email) return 'Anonymous';
@@ -170,6 +343,7 @@ export class ReferralsWalletService {
         bankCode: wallet.bankCode,
         accountNumber: wallet.accountNumber,
         accountName: wallet.accountName,
+        paystackRecipientCode: wallet.paystackRecipientCode,
       },
     };
   }
@@ -408,7 +582,29 @@ export class ReferralsWalletService {
       );
     }
 
+    const cleanBankCode = dto.bankCode.trim();
+    const cleanBankName = dto.bankName.trim();
+    const cleanAccountName = dto.accountName.trim();
+
+    let recipientCode =
+      wallet.accountNumber === cleanAccount &&
+      wallet.bankCode === cleanBankCode &&
+      wallet.paystackRecipientCode
+        ? wallet.paystackRecipientCode
+        : null;
+
+    if (!recipientCode) {
+      const created = await this.createOrUpdatePaystackRecipient({
+        accountName: cleanAccountName,
+        accountNumber: cleanAccount,
+        bankCode: cleanBankCode,
+        description: `StudentSpark Withdrawal Recipient (${cleanAccountName})`,
+      });
+      recipientCode = created.recipientCode;
+    }
+
     const withdrawalRef = `WTH-${randomUUID().slice(0, 8).toUpperCase()}`;
+    const transferRef = `ssp-wth-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
     // Execute atomic wallet debit and withdrawal request creation
     const [updatedWallet, withdrawal] = await this.prisma.$transaction([
@@ -417,10 +613,11 @@ export class ReferralsWalletService {
         data: {
           availableBalanceKobo: { decrement: amountKobo },
           pendingBalanceKobo: { increment: amountKobo },
-          bankName: dto.bankName.trim(),
-          bankCode: dto.bankCode.trim(),
+          bankName: cleanBankName,
+          bankCode: cleanBankCode,
           accountNumber: cleanAccount,
-          accountName: dto.accountName.trim(),
+          accountName: cleanAccountName,
+          paystackRecipientCode: recipientCode,
         },
       }),
       this.prisma.withdrawalRequest.create({
@@ -429,11 +626,14 @@ export class ReferralsWalletService {
           userId,
           amountKobo,
           status: 'PENDING',
+          paystackRecipientCode: recipientCode,
+          paystackTransferRef: transferRef,
+          paystackTransferStatus: 'PENDING',
           bankDetailsJson: {
-            bankName: dto.bankName.trim(),
-            bankCode: dto.bankCode.trim(),
+            bankName: cleanBankName,
+            bankCode: cleanBankCode,
             accountNumber: cleanAccount,
-            accountName: dto.accountName.trim(),
+            accountName: cleanAccountName,
           },
         },
       }),
@@ -444,7 +644,7 @@ export class ReferralsWalletService {
           category: 'WITHDRAWAL',
           amountKobo,
           reference: withdrawalRef,
-          description: `Withdrawal request to ${dto.bankName.trim()} (${cleanAccount})`,
+          description: `Withdrawal request to ${cleanBankName} (${cleanAccount})`,
         },
       }),
     ]);
@@ -542,11 +742,121 @@ export class ReferralsWalletService {
     };
   }
 
+  private async finalizeWithdrawalPaid(
+    withdrawal: {
+      id: string;
+      walletId: string;
+      userId: string;
+      amountKobo: number;
+    },
+    meta: {
+      paystackRecipientCode?: string | null;
+      paystackTransferCode?: string | null;
+      paystackTransferRef?: string | null;
+      paystackTransferStatus: string;
+    },
+  ) {
+    const amountNaira = (withdrawal.amountKobo / 100).toLocaleString();
+
+    await this.prisma.$transaction([
+      this.prisma.wallet.update({
+        where: { id: withdrawal.walletId },
+        data: {
+          pendingBalanceKobo: { decrement: withdrawal.amountKobo },
+          totalWithdrawnKobo: { increment: withdrawal.amountKobo },
+        },
+      }),
+      this.prisma.withdrawalRequest.update({
+        where: { id: withdrawal.id },
+        data: {
+          status: 'PAID',
+          processedAt: new Date(),
+          ...(meta.paystackRecipientCode !== undefined
+            ? { paystackRecipientCode: meta.paystackRecipientCode }
+            : {}),
+          ...(meta.paystackTransferCode !== undefined
+            ? { paystackTransferCode: meta.paystackTransferCode }
+            : {}),
+          ...(meta.paystackTransferRef !== undefined
+            ? { paystackTransferRef: meta.paystackTransferRef }
+            : {}),
+          paystackTransferStatus: meta.paystackTransferStatus,
+        },
+      }),
+    ]);
+
+    void this.notifications.dispatchNotification({
+      userId: withdrawal.userId,
+      title: '🎉 Payout Sent to Your Bank Account!',
+      body: `Your withdrawal of ₦${amountNaira} has been approved and paid out to your bank account.`,
+      category: 'WALLET',
+      deepLink: '/referrals',
+      channels: { inApp: true, push: true, email: true },
+      emailSubject: `StudentSpark Payout Complete: ₦${amountNaira} Sent`,
+    });
+  }
+
+  private async refundRejectedWithdrawal(
+    withdrawal: {
+      id: string;
+      walletId: string;
+      userId: string;
+      amountKobo: number;
+      status: string;
+    },
+    rejectReason: string,
+    transferStatus?: string,
+  ) {
+    const amountNaira = (withdrawal.amountKobo / 100).toLocaleString();
+    const wasAlreadyPaid = withdrawal.status === 'PAID';
+
+    await this.prisma.$transaction([
+      this.prisma.wallet.update({
+        where: { id: withdrawal.walletId },
+        data: {
+          ...(wasAlreadyPaid
+            ? { totalWithdrawnKobo: { decrement: withdrawal.amountKobo } }
+            : { pendingBalanceKobo: { decrement: withdrawal.amountKobo } }),
+          availableBalanceKobo: { increment: withdrawal.amountKobo },
+        },
+      }),
+      this.prisma.withdrawalRequest.update({
+        where: { id: withdrawal.id },
+        data: {
+          status: 'REJECTED',
+          rejectionReason: rejectReason,
+          processedAt: new Date(),
+          ...(transferStatus ? { paystackTransferStatus: transferStatus } : {}),
+        },
+      }),
+      this.prisma.walletTransaction.create({
+        data: {
+          walletId: withdrawal.walletId,
+          type: 'CREDIT',
+          category: 'REFUND',
+          amountKobo: withdrawal.amountKobo,
+          reference: `REFUND-${randomUUID().slice(0, 8).toUpperCase()}`,
+          description: `Refund for ${wasAlreadyPaid ? 'reversed transfer' : 'rejected withdrawal'}: ${rejectReason}`,
+        },
+      }),
+    ]);
+
+    void this.notifications.dispatchNotification({
+      userId: withdrawal.userId,
+      title: '⚠️ Withdrawal Request Declined',
+      body: `Your withdrawal of ₦${amountNaira} was declined (${rejectReason}). The funds have been refunded to your available balance.`,
+      category: 'WALLET',
+      deepLink: '/referrals',
+      channels: { inApp: true, push: true, email: true },
+      emailSubject: `StudentSpark Withdrawal Notice: Funds Refunded`,
+    });
+  }
+
   /**
-   * SuperAdmin / Payout status processor (Approve, Pay, or Reject a withdrawal).
+   * SuperAdmin / Payout status processor (Approve & pay via Paystack Transfers API or manual settlement, or Reject).
    */
   async processWithdrawalStatus(dto: ProcessWithdrawalStatusDto) {
-    const { withdrawalId, action, reason } = dto;
+    const { withdrawalId, action, reason, payoutMode } = dto;
 
     const withdrawal = await this.prisma.withdrawalRequest.findUnique({
       where: { id: withdrawalId },
@@ -560,84 +870,216 @@ export class ReferralsWalletService {
     if (withdrawal.status === 'PAID') {
       throw new BadRequestException('This withdrawal has already been paid');
     }
+    if (withdrawal.status === 'REJECTED') {
+      throw new BadRequestException(
+        'This withdrawal has already been rejected and refunded',
+      );
+    }
 
     const amountNaira = (withdrawal.amountKobo / 100).toLocaleString();
 
     if (action === 'PAY' || action === 'APPROVE') {
-      await this.prisma.$transaction([
-        this.prisma.wallet.update({
-          where: { id: withdrawal.walletId },
-          data: {
-            pendingBalanceKobo: { decrement: withdrawal.amountKobo },
-            totalWithdrawnKobo: { increment: withdrawal.amountKobo },
-          },
-        }),
-        this.prisma.withdrawalRequest.update({
-          where: { id: withdrawalId },
-          data: {
-            status: 'PAID',
-            processedAt: new Date(),
-          },
-        }),
-      ]);
+      if (
+        withdrawal.status === 'APPROVED' &&
+        withdrawal.paystackTransferCode &&
+        withdrawal.paystackTransferStatus !== 'FAILED'
+      ) {
+        throw new BadRequestException(
+          'A Paystack transfer is already in progress for this withdrawal',
+        );
+      }
 
-      void this.notifications.dispatchNotification({
-        userId: withdrawal.userId,
-        title: '🎉 Payout Sent to Your Bank Account!',
-        body: `Your withdrawal of ₦${amountNaira} has been approved and paid out to your bank account.`,
-        category: 'WALLET',
-        deepLink: '/referrals',
-        channels: { inApp: true, push: true, email: true },
-        emailSubject: `StudentSpark Payout Complete: ₦${amountNaira} Sent`,
+      if (payoutMode === 'MANUAL') {
+        await this.finalizeWithdrawalPaid(withdrawal, {
+          paystackTransferStatus: 'MANUAL',
+        });
+        return {
+          success: true,
+          message: `Withdrawal of ₦${amountNaira} marked as PAID (Manual)`,
+          status: 'PAID',
+        };
+      }
+
+      const bankDetails = (withdrawal.bankDetailsJson || {}) as Record<
+        string,
+        any
+      >;
+      let recipientCode =
+        withdrawal.paystackRecipientCode ||
+        withdrawal.wallet.paystackRecipientCode ||
+        null;
+
+      if (!recipientCode) {
+        if (!bankDetails.accountNumber || !bankDetails.bankCode) {
+          throw new BadRequestException(
+            'Missing bank account details for Paystack transfer recipient',
+          );
+        }
+        const created = await this.createOrUpdatePaystackRecipient({
+          accountName:
+            bankDetails.accountName ||
+            withdrawal.wallet.accountName ||
+            'StudentSpark User',
+          accountNumber: String(bankDetails.accountNumber),
+          bankCode: String(bankDetails.bankCode),
+          description: `StudentSpark Payout Recipient (${withdrawal.id.slice(0, 8)})`,
+        });
+        recipientCode = created.recipientCode;
+        await this.prisma.wallet.update({
+          where: { id: withdrawal.walletId },
+          data: { paystackRecipientCode: recipientCode },
+        });
+      }
+
+      const transferRef =
+        withdrawal.paystackTransferRef ||
+        `ssp-wth-${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+      await this.prisma.withdrawalRequest.update({
+        where: { id: withdrawal.id },
+        data: {
+          paystackRecipientCode: recipientCode,
+          paystackTransferRef: transferRef,
+        },
       });
 
-      return {
-        success: true,
-        message: `Withdrawal of ₦${amountNaira} marked as PAID`,
-        status: 'PAID',
-      };
+      const paystackSecret = this.getPaystackSecret();
+      if (!paystackSecret) {
+        if (this.isPaystackLiveMode()) {
+          throw new BadRequestException('Paystack secret key is not configured');
+        }
+        const simCode = `TRF_TEST_${randomUUID().slice(0, 8).toUpperCase()}`;
+        await this.finalizeWithdrawalPaid(withdrawal, {
+          paystackRecipientCode: recipientCode,
+          paystackTransferCode: simCode,
+          paystackTransferRef: transferRef,
+          paystackTransferStatus: 'TEST_SIMULATED',
+        });
+        return {
+          success: true,
+          isSimulated: true,
+          status: 'PAID',
+          paystackTransferCode: simCode,
+          paystackTransferRef: transferRef,
+          message: `Withdrawal of ₦${amountNaira} marked PAID (Paystack test simulation — no secret key)`,
+        };
+      }
+
+      try {
+        const transferRes = await axios.post(
+          'https://api.paystack.co/transfer',
+          {
+            source: 'balance',
+            amount: withdrawal.amountKobo,
+            recipient: recipientCode,
+            reference: transferRef,
+            reason: `StudentSpark Wallet Payout (${withdrawal.id.slice(0, 8)})`,
+          },
+          {
+            headers: {
+              Authorization: `Bearer ${paystackSecret}`,
+              'Content-Type': 'application/json',
+            },
+            timeout: 12000,
+          },
+        );
+
+        const transferData = transferRes.data?.data;
+        if (!transferRes.data?.status || !transferData) {
+          throw new BadRequestException(
+            transferRes.data?.message || 'Paystack transfer initiation failed',
+          );
+        }
+
+        const transferCode: string | null = transferData.transfer_code || null;
+        const transferStatus = String(
+          transferData.status || 'pending',
+        ).toLowerCase();
+
+        if (transferStatus === 'success') {
+          await this.finalizeWithdrawalPaid(withdrawal, {
+            paystackRecipientCode: recipientCode,
+            paystackTransferCode: transferCode,
+            paystackTransferRef: transferRef,
+            paystackTransferStatus: 'SUCCESS',
+          });
+          return {
+            success: true,
+            isSimulated: false,
+            status: 'PAID',
+            paystackTransferCode: transferCode,
+            paystackTransferRef: transferRef,
+            message: `Paystack transfer of ₦${amountNaira} completed (${transferCode || transferRef})`,
+          };
+        }
+
+        const upperStatus = transferStatus.toUpperCase();
+        await this.prisma.withdrawalRequest.update({
+          where: { id: withdrawal.id },
+          data: {
+            status: 'APPROVED',
+            paystackRecipientCode: recipientCode,
+            paystackTransferCode: transferCode,
+            paystackTransferRef: transferRef,
+            paystackTransferStatus: upperStatus,
+          },
+        });
+
+        void this.notifications.dispatchNotification({
+          userId: withdrawal.userId,
+          title: '🏦 Paystack Bank Transfer Initiated',
+          body: `Your payout of ₦${amountNaira} has been queued with Paystack (${upperStatus}) and will settle to your bank shortly.`,
+          category: 'WALLET',
+          deepLink: '/referrals',
+          channels: { inApp: true, push: true, email: true },
+          emailSubject: `StudentSpark Payout Queued: ₦${amountNaira}`,
+        });
+
+        return {
+          success: true,
+          isSimulated: false,
+          status: 'APPROVED',
+          paystackTransferCode: transferCode,
+          paystackTransferRef: transferRef,
+          paystackTransferStatus: upperStatus,
+          message: `Paystack transfer initiated (${upperStatus}: ${transferCode || transferRef}). Finalizing via webhook.`,
+        };
+      } catch (err: any) {
+        const paystackErrMsg =
+          err?.response?.data?.message ||
+          err?.message ||
+          'Paystack transfer request failed';
+
+        if (this.isPaystackLiveMode()) {
+          throw new BadRequestException(paystackErrMsg);
+        }
+
+        this.logger.warn(
+          `Paystack test mode transfer simulated (${paystackErrMsg})`,
+        );
+        const simCode = `TRF_TEST_${randomUUID().slice(0, 8).toUpperCase()}`;
+        await this.finalizeWithdrawalPaid(withdrawal, {
+          paystackRecipientCode: recipientCode,
+          paystackTransferCode: simCode,
+          paystackTransferRef: transferRef,
+          paystackTransferStatus: 'TEST_SIMULATED',
+        });
+
+        return {
+          success: true,
+          isSimulated: true,
+          status: 'PAID',
+          paystackTransferCode: simCode,
+          paystackTransferRef: transferRef,
+          message: `Withdrawal of ₦${amountNaira} paid (Paystack test-mode simulation: ${paystackErrMsg})`,
+        };
+      }
     }
 
     if (action === 'REJECT') {
-      const rejectReason = reason || 'Bank details mismatch or compliance rejection';
-
-      await this.prisma.$transaction([
-        this.prisma.wallet.update({
-          where: { id: withdrawal.walletId },
-          data: {
-            pendingBalanceKobo: { decrement: withdrawal.amountKobo },
-            availableBalanceKobo: { increment: withdrawal.amountKobo },
-          },
-        }),
-        this.prisma.withdrawalRequest.update({
-          where: { id: withdrawalId },
-          data: {
-            status: 'REJECTED',
-            rejectionReason: rejectReason,
-            processedAt: new Date(),
-          },
-        }),
-        this.prisma.walletTransaction.create({
-          data: {
-            walletId: withdrawal.walletId,
-            type: 'CREDIT',
-            category: 'REFUND',
-            amountKobo: withdrawal.amountKobo,
-            reference: `REFUND-${randomUUID().slice(0, 8).toUpperCase()}`,
-            description: `Refund for rejected withdrawal: ${rejectReason}`,
-          },
-        }),
-      ]);
-
-      void this.notifications.dispatchNotification({
-        userId: withdrawal.userId,
-        title: '⚠️ Withdrawal Request Declined',
-        body: `Your withdrawal of ₦${amountNaira} was declined (${rejectReason}). The funds have been refunded to your available balance.`,
-        category: 'WALLET',
-        deepLink: '/referrals',
-        channels: { inApp: true, push: true, email: true },
-        emailSubject: `StudentSpark Withdrawal Notice: Funds Refunded`,
-      });
+      const rejectReason =
+        reason || 'Bank details mismatch or compliance rejection';
+      await this.refundRejectedWithdrawal(withdrawal, rejectReason);
 
       return {
         success: true,
@@ -647,5 +1089,81 @@ export class ReferralsWalletService {
     }
 
     throw new BadRequestException(`Unsupported action: ${action}`);
+  }
+
+  /**
+   * Handles Paystack `transfer.success`, `transfer.failed`, and `transfer.reversed` webhooks.
+   */
+  async handlePaystackTransferWebhook(event: any) {
+    const eventType = event?.event;
+    if (
+      eventType !== 'transfer.success' &&
+      eventType !== 'transfer.failed' &&
+      eventType !== 'transfer.reversed'
+    ) {
+      return { status: 'ignored', message: `Unhandled transfer event: ${eventType}` };
+    }
+
+    const data = event?.data || {};
+    const transferRef = data.reference ? String(data.reference) : null;
+    const transferCode = data.transfer_code ? String(data.transfer_code) : null;
+
+    if (!transferRef && !transferCode) {
+      return {
+        status: 'ignored',
+        message: 'No transfer reference or transfer_code in webhook payload',
+      };
+    }
+
+    const orClauses: any[] = [];
+    if (transferRef) orClauses.push({ paystackTransferRef: transferRef });
+    if (transferCode) orClauses.push({ paystackTransferCode: transferCode });
+
+    const withdrawal = await this.prisma.withdrawalRequest.findFirst({
+      where: { OR: orClauses },
+      include: { wallet: true },
+    });
+
+    if (!withdrawal) {
+      return {
+        status: 'ignored',
+        message: 'Matching withdrawal request not found',
+      };
+    }
+
+    if (eventType === 'transfer.success') {
+      if (withdrawal.status === 'PAID') {
+        return { status: 'already_processed', withdrawalId: withdrawal.id };
+      }
+      await this.finalizeWithdrawalPaid(withdrawal, {
+        paystackTransferCode: transferCode || withdrawal.paystackTransferCode,
+        paystackTransferRef: transferRef || withdrawal.paystackTransferRef,
+        paystackTransferStatus: 'SUCCESS',
+      });
+      return { status: 'success', withdrawalId: withdrawal.id, action: 'PAID' };
+    }
+
+    if (withdrawal.status === 'REJECTED') {
+      return { status: 'already_processed', withdrawalId: withdrawal.id };
+    }
+
+    const reason =
+      data.complete_message ||
+      data.status ||
+      (eventType === 'transfer.reversed'
+        ? 'Transfer reversed by bank/Paystack'
+        : 'Paystack bank transfer failed');
+
+    await this.refundRejectedWithdrawal(
+      withdrawal,
+      String(reason),
+      eventType === 'transfer.reversed' ? 'REVERSED' : 'FAILED',
+    );
+
+    return {
+      status: 'success',
+      withdrawalId: withdrawal.id,
+      action: 'REFUNDED',
+    };
   }
 }

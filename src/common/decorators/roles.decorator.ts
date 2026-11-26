@@ -2,6 +2,7 @@ import { SetMetadata } from '@nestjs/common';
 
 export type AppRole =
   | 'STUDENT'
+  | 'PARENT'
   | 'TEACHER'
   | 'SCHOOL_ADMIN'
   | 'SCHOOL_FINANCE'

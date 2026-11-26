@@ -92,6 +92,7 @@ export class PqPredictorAiService {
 
     try {
       const raw = await this.openAiService.chatCompletion({
+        taskType: 'QUIZ',
         systemPrompt: `You are an expert academic examiner using Bloom's Taxonomy.
 Generate comprehensive exam practice questions with detailed answers based on the provided student notes (40% Easy, 40% Medium, 20% Hard).
 Return ONLY valid JSON with this exact structure:
@@ -235,6 +236,7 @@ Return ONLY valid JSON with this exact structure:
 
       for (let i = 0; i < txtChunks.length; i++) {
         const raw = await this.openAiService.chatCompletion({
+          taskType: 'QUIZ',
           systemPrompt: `You are an AI academic assistant specialized in analyzing past examination papers.
 You are analyzing PART ${i + 1} of ${txtChunks.length} from a past question paper.
 1. Extract the subject/course name and year from the document if available.

@@ -10,6 +10,7 @@ import { MotivationAiService } from './services/motivation-ai.service.js';
 import { ReportCardRemarksAiService } from './services/report-card-remarks-ai.service.js';
 import { AiTutorService } from './services/ai-tutor.service.js';
 import { AiProcessingProcessor } from './queues/ai-processing.processor.js';
+import { NoteProcessingQueue } from './queues/note-processing.queue.js';
 import { MarketplaceModule } from '../marketplace/marketplace.module.js';
 
 @Module({
@@ -26,6 +27,7 @@ import { MarketplaceModule } from '../marketplace/marketplace.module.js';
     ReportCardRemarksAiService,
     AiTutorService,
     AiProcessingProcessor,
+    NoteProcessingQueue,
   ],
   exports: [
     OpenAiService,

@@ -16,6 +16,11 @@ import { InAppNotificationGateway } from './gateways/in-app-notification.gateway
     EmailNotificationProvider,
     InAppNotificationGateway,
   ],
-  exports: [NotificationsService, EmailNotificationProvider, PushNotificationProvider],
+  exports: [
+    NotificationsService,
+    EmailNotificationProvider,
+    PushNotificationProvider,
+    InAppNotificationGateway,
+  ],
 })
 export class NotificationsModule {}

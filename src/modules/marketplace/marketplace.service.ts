@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import axios from 'axios';
 import {
   InstitutionType,
   MarketplaceItemStatus,
@@ -385,6 +386,10 @@ export class MarketplaceService {
         downloadCount: item.downloadCount,
         salesCount: item.salesCount,
         isPurchased,
+        isPlatformOwned: Boolean(item.isPlatformOwned),
+        isAiFetched: Boolean(item.isAiFetched),
+        licenseType: item.licenseType || null,
+        sourceProvider: item.sourceProvider || null,
         schoolName: item.school?.name || null,
         seller: {
           id: item.seller.id,
@@ -420,8 +425,8 @@ export class MarketplaceService {
       },
     });
 
-    if (!item) {
-      throw new NotFoundException(`Marketplace item ${itemId} not found`);
+    if (!item || item.status === MarketplaceItemStatus.REMOVED) {
+      throw new NotFoundException(`Marketplace item ${itemId} not found or removed`);
     }
 
     const isPurchased =
@@ -483,17 +488,6 @@ export class MarketplaceService {
       )}.pdf`;
     }
 
-    // If seller has existing items with a Paystack subaccount code configured, inherit it
-    let subaccountCode = dto.paystackSubaccountCode?.trim() || null;
-    if (!subaccountCode) {
-      const existingSubaccountItem = await this.prisma.marketplaceItem.findFirst({
-        where: { sellerId, paystackSubaccountCode: { not: null } },
-        select: { paystackSubaccountCode: true },
-        orderBy: { updatedAt: 'desc' },
-      });
-      subaccountCode = existingSubaccountItem?.paystackSubaccountCode || null;
-    }
-
     const normalizedSplits = Array.isArray(dto.royaltySplitJson)
       ? dto.royaltySplitJson
           .filter((r) => r && Number(r.percent) > 0 && r.name)
@@ -531,7 +525,7 @@ export class MarketplaceService {
         fileSize: resolvedFileSize,
         format: dto.format || 'PDF',
         royaltySplitJson: normalizedSplits ?? undefined,
-        paystackSubaccountCode: subaccountCode,
+        paystackSubaccountCode: null,
         status: MarketplaceItemStatus.APPROVED, // Auto-approved for frictionless author upload
       },
     });
@@ -564,7 +558,9 @@ export class MarketplaceService {
       where: { id: itemId },
       include: { school: true },
     });
-    if (!item) throw new NotFoundException(`Marketplace item ${itemId} not found`);
+    if (!item || item.status === MarketplaceItemStatus.REMOVED) {
+      throw new NotFoundException(`Marketplace item ${itemId} is no longer available`);
+    }
 
     // Check if buyer is author
     if (item.sellerId === buyerId) {
@@ -642,7 +638,8 @@ export class MarketplaceService {
       priceKobo: item.priceKobo,
       amountNaira,
       paystackReference,
-      paystackSubaccountCode: item.paystackSubaccountCode || null,
+      paystackSubaccountCode: null,
+      payoutMode: 'WALLET_PAYSTACK_TRANSFER',
       paystackPublicKey: process.env.PAYSTACK_PUBLIC_KEY || 'pk_test_sample_key',
     };
   }
@@ -683,14 +680,92 @@ export class MarketplaceService {
       };
     }
 
-    // Commission split
+    // Server-side Paystack verification + double-payment protection
+    const paystackSecret = process.env.PAYSTACK_SECRET_KEY?.trim();
+    const hasPaystackKey = Boolean(
+      paystackSecret &&
+        !paystackSecret.includes('placeholder') &&
+        !paystackSecret.includes('sample'),
+    );
+    const isLiveMode = Boolean(
+      paystackSecret?.startsWith('sk_live_') ||
+        process.env.NODE_ENV === 'production',
+    );
+
+    let alreadySettledViaSubaccount = false;
+
+    if (hasPaystackKey && paystackSecret) {
+      try {
+        const verifyRes = await axios.get(
+          `https://api.paystack.co/transaction/verify/${encodeURIComponent(paystackReference)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${paystackSecret}`,
+              'Content-Type': 'application/json',
+            },
+            timeout: 10000,
+          },
+        );
+
+        const txData = verifyRes.data?.data;
+        if (verifyRes.data?.status && txData) {
+          if (txData.status !== 'success') {
+            throw new BadRequestException('Paystack payment has not succeeded');
+          }
+          if (Number(txData.amount || 0) < item.priceKobo) {
+            throw new BadRequestException(
+              'Paid amount is less than item price',
+            );
+          }
+          if (txData.subaccount?.subaccount_code) {
+            alreadySettledViaSubaccount = true;
+            this.logger.warn(
+              `Double-payment guard triggered for ${paystackReference}: charge was split to subaccount ${txData.subaccount.subaccount_code}, skipping wallet credit.`,
+            );
+          }
+        } else if (isLiveMode) {
+          throw new BadRequestException(
+            'Unable to verify Paystack transaction reference',
+          );
+        }
+      } catch (err: any) {
+        if (err instanceof BadRequestException) throw err;
+        const msg =
+          err?.response?.data?.message ||
+          err?.message ||
+          'Paystack verification failed';
+        if (isLiveMode) {
+          throw new BadRequestException(
+            `Unable to verify Paystack transaction reference: ${msg}`,
+          );
+        }
+        this.logger.warn(
+          `Paystack test-mode verify fallback for ${paystackReference}: ${msg}`,
+        );
+      }
+    } else if (isLiveMode) {
+      throw new BadRequestException('Paystack secret key is not configured');
+    }
+
+    // Commission split (100% platform revenue when published/owned directly by SuperAdmin)
     const amountPaidKobo = item.priceKobo;
-    const commissionPercent =
-      item.customPlatformCommissionPercent ??
-      item.school?.customMarketplaceCommissionPercent ??
-      20.0;
-    const platformCommissionKobo = Math.round((amountPaidKobo * commissionPercent) / 100);
-    const sellerEarningsKobo = Math.max(0, amountPaidKobo - platformCommissionKobo);
+    const platformConfig = await this.prisma.platformConfig.findUnique({
+      where: { key: 'GLOBAL' },
+      select: { marketplacePlatformPercent: true },
+    });
+    const commissionPercent = item.isPlatformOwned
+      ? 100
+      : item.customPlatformCommissionPercent ??
+        item.school?.customMarketplaceCommissionPercent ??
+        platformConfig?.marketplacePlatformPercent ??
+        20.0;
+    const platformCommissionKobo = item.isPlatformOwned
+      ? amountPaidKobo
+      : Math.round((amountPaidKobo * commissionPercent) / 100);
+    const sellerEarningsKobo =
+      item.isPlatformOwned || alreadySettledViaSubaccount
+        ? 0
+        : Math.max(0, amountPaidKobo - platformCommissionKobo);
 
     const watermark = this.drm.generateBuyerWatermarkPayload({
       fullName: buyer.fullName || buyer.username || undefined,
@@ -803,7 +878,7 @@ export class MarketplaceService {
     });
 
     // Notifications
-    if (item.sellerId) {
+    if (item.sellerId && !item.isPlatformOwned && sellerEarningsKobo > 0) {
       void this.notifications.dispatchNotification({
         userId: item.sellerId,
         title: '💰 Book Sold on E-Library!',
@@ -833,6 +908,39 @@ export class MarketplaceService {
   }
 
   /**
+   * Handles Paystack `charge.success` webhook events for `SSP-BOOK-*` marketplace purchases.
+   */
+  async handlePaystackChargeWebhook(event: any) {
+    if (!event || event.event !== 'charge.success') {
+      return { status: 'ignored', message: 'Not a charge.success event' };
+    }
+
+    const data = event.data || {};
+    const reference = data.reference ? String(data.reference) : null;
+    const metadata = data.metadata || {};
+    const itemId = metadata.itemId || metadata.bookId || null;
+    const buyerId = metadata.buyerId || metadata.userId || null;
+
+    if (!reference || !itemId || !buyerId) {
+      return {
+        status: 'ignored',
+        message: 'Missing itemId or buyerId metadata for marketplace webhook',
+      };
+    }
+
+    const res = await this.verifyPurchase(
+      String(buyerId),
+      String(itemId),
+      reference,
+    );
+    return {
+      status: 'success',
+      reference,
+      purchaseId: res.purchase?.id,
+    };
+  }
+
+  /**
    * Retrieves structured chapter content for the In-App DRM Reader with dynamic student watermarking.
    */
   async getReaderAccess(userId: string, itemId: string) {
@@ -849,8 +957,8 @@ export class MarketplaceService {
       },
     });
 
-    if (!item) {
-      throw new NotFoundException(`Marketplace item ${itemId} not found`);
+    if (!item || item.status === MarketplaceItemStatus.REMOVED) {
+      throw new NotFoundException(`Marketplace item ${itemId} not found or removed`);
     }
 
     const isAuthor = item.sellerId === userId;
@@ -941,8 +1049,8 @@ export class MarketplaceService {
   }
 
   /**
-   * Configures a lecturer's Nigerian NUBAN payout bank account and registers/updates a
-   * Paystack Subaccount split across their published handouts & practical manuals.
+   * Configures a lecturer's Nigerian NUBAN payout bank account and registers a
+   * Paystack Transfer Recipient on their Wallet (single-source Wallet + Paystack Transfers).
    */
   async configureLecturerRoyaltyNuban(
     userId: string,
@@ -957,90 +1065,40 @@ export class MarketplaceService {
     if (!userId) {
       throw new BadRequestException('Authenticated lecturer user ID is required');
     }
-    const cleanAccount = dto.accountNumber?.replace(/\D/g, '') || '';
-    if (cleanAccount.length !== 10 || !dto.bankCode?.trim() || !dto.bankName?.trim()) {
-      throw new BadRequestException('Valid 10-digit NUBAN account number, bank code, and bank name are required');
-    }
 
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new NotFoundException('User not found');
-
-    let accountName = user.fullName || user.username || 'Lecturer Author';
-    try {
-      const resolved = await this.walletService.resolveBankAccount({
-        accountNumber: cleanAccount,
-        bankCode: dto.bankCode.trim(),
-      });
-      if (resolved?.accountName) {
-        accountName = resolved.accountName;
-      }
-    } catch {
-      // Fallback to profile name when live Paystack test keys cannot resolve real bank accounts
-    }
-
-    const businessName =
-      dto.businessName?.trim() || `${accountName} Academic Press`;
-    const percentageCharge = Math.min(30, Math.max(5, Number(dto.percentageCharge) || 20));
-
-    let subaccountCode = `ACCT_SSP_${cleanAccount.slice(-4)}_${dto.bankCode.trim()}`;
-    const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
-    if (paystackSecret && !paystackSecret.includes('placeholder') && !paystackSecret.includes('sample')) {
-      try {
-        const res = await fetch('https://api.paystack.co/subaccount', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${paystackSecret}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            business_name: businessName,
-            settlement_bank: dto.bankCode.trim(),
-            account_number: cleanAccount,
-            percentage_charge: percentageCharge,
-            description: `StudentSpark Lecturer Royalty Split for ${accountName}`,
-          }),
-        });
-        const data: any = await res.json().catch(() => null);
-        if (res.ok && data?.data?.subaccount_code) {
-          subaccountCode = data.data.subaccount_code;
-        }
-      } catch (err) {
-        this.logger.warn(`Paystack subaccount sync skipped: ${String(err)}`);
-      }
-    }
-
-    const wallet = await this.prisma.wallet.upsert({
-      where: { userId },
-      create: {
-        userId,
-        bankCode: dto.bankCode.trim(),
-        bankName: dto.bankName.trim(),
-        accountNumber: cleanAccount,
-        accountName,
-      },
-      update: {
-        bankCode: dto.bankCode.trim(),
-        bankName: dto.bankName.trim(),
-        accountNumber: cleanAccount,
-        accountName,
-      },
+    const saved = await this.walletService.saveBankAccountAndRecipient(userId, {
+      bankCode: dto.bankCode,
+      bankName: dto.bankName,
+      accountNumber: dto.accountNumber,
     });
 
+    // Clear any legacy subaccount codes so marketplace purchases never split twice
     await this.prisma.marketplaceItem.updateMany({
-      where: { sellerId: userId },
-      data: { paystackSubaccountCode: subaccountCode },
+      where: { sellerId: userId, paystackSubaccountCode: { not: null } },
+      data: { paystackSubaccountCode: null },
     });
+
+    const platformConfig = await this.prisma.platformConfig.findUnique({
+      where: { key: 'GLOBAL' },
+      select: { marketplacePlatformPercent: true },
+    });
+    const platformCommissionPercent =
+      platformConfig?.marketplacePlatformPercent ?? 20;
 
     return {
       success: true,
-      message: 'NUBAN payout account & Paystack royalty split configured.',
-      accountName,
-      bankName: wallet.bankName,
-      bankCode: wallet.bankCode,
-      accountNumber: wallet.accountNumber,
-      paystackSubaccountCode: subaccountCode,
-      lecturerSharePercent: 100 - percentageCharge,
-      platformCommissionPercent: percentageCharge,
+      message:
+        'NUBAN payout account & Paystack transfer recipient configured for wallet payouts.',
+      accountName: saved.accountName,
+      bankName: saved.bankName,
+      bankCode: saved.bankCode,
+      accountNumber: saved.accountNumber,
+      paystackRecipientCode: saved.paystackRecipientCode,
+      paystackSubaccountCode: null,
+      payoutMode: 'WALLET_PAYSTACK_TRANSFER',
+      isSimulated: saved.isSimulated,
+      lecturerSharePercent: 100 - platformCommissionPercent,
+      platformCommissionPercent,
     };
   }
 
@@ -1090,8 +1148,6 @@ export class MarketplaceService {
       0,
     );
     const totalSalesCount = items.reduce((sum, it) => sum + (it.salesCount || 0), 0);
-    const activeSubaccount =
-      items.find((it) => it.paystackSubaccountCode)?.paystackSubaccountCode || null;
 
     return {
       success: true,
@@ -1103,7 +1159,9 @@ export class MarketplaceService {
             accountName: wallet.accountName,
             availableBalanceKobo: wallet.availableBalanceKobo,
             availableBalanceNaira: Math.round(wallet.availableBalanceKobo / 100),
-            paystackSubaccountCode: activeSubaccount,
+            paystackRecipientCode: wallet.paystackRecipientCode || null,
+            paystackSubaccountCode: null,
+            payoutMode: 'WALLET_PAYSTACK_TRANSFER',
           }
         : null,
       stats: {

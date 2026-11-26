@@ -49,7 +49,7 @@ export class ReportCardRemarksAiService {
       ? `${params.standing || 'Satisfactory'} standing with ${(params.gpa ?? 0).toFixed(2)}/${params.gpaScaleMax ?? 5} GPA (${params.overallPercentage.toFixed(1)}% mean). Keep up disciplined academic focus.`
       : `Good term overall achieving ${params.classPosition || 'merit'} position with ${params.overallPercentage.toFixed(1)}% average and ${Math.round(params.attendancePercentage)}% attendance.`;
 
-    if (!process.env.OPENAI_API_KEY) {
+    if (!(await this.openAiService.hasConfiguredKey('SUMMARIZER'))) {
       return {
         teacherRemarkDraft: fallbackTeacher,
         principalRemarkDraft: fallbackPrincipal,
@@ -77,6 +77,7 @@ export class ReportCardRemarksAiService {
       ].join('\n');
 
       const raw = await this.openAiService.chatCompletion({
+        taskType: 'SUMMARIZER',
         systemPrompt: 'You are an experienced Academic Registrar & Educator drafting personalized report card remarks.',
         userPrompt: prompt,
         temperature: 0.45,

@@ -2,7 +2,7 @@ export class RegisterDto {
   email: string;
   password: string;
   fullName: string;
-  role?: 'STUDENT' | 'TEACHER'; // Independent Student or Educator (Admin roles are strictly provisioned by SuperAdmin)
+  role?: 'STUDENT' | 'TEACHER' | 'PARENT'; // Independent Student, Educator, or Parent/Guardian
   referralCode?: string;
   schoolInviteCode?: string;
 }

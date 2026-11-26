@@ -72,6 +72,16 @@ export class AuthController {
     return this.authService.getSessionFromToken(authHeader);
   }
 
+  @Get('auth/entitlements')
+  getEntitlements(@UserId() userId: string) {
+    return this.authService.getUserEntitlements(userId);
+  }
+
+  @Get('api/auth/entitlements')
+  getEntitlementsApi(@UserId() userId: string) {
+    return this.authService.getUserEntitlements(userId);
+  }
+
   @Public()
   @Post('auth/forgot-password')
   forgotPassword(@Body('email') email: string) {

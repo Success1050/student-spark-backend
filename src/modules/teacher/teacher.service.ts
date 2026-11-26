@@ -1348,11 +1348,8 @@ export class TeacherService {
     const instType = profile.school?.institutionType || 'SECONDARY';
     const isSummarizeMode = payload.mode === 'SUMMARIZE';
 
-    // Try OpenAI if a real API key is configured
-    const hasRealKey =
-      Boolean(process.env.OPENAI_API_KEY) &&
-      process.env.OPENAI_API_KEY !== 'missing-openai-key' &&
-      !process.env.OPENAI_API_KEY?.includes('your_');
+    // Try configured AI provider if an API key is configured
+    const hasRealKey = await this.openAiService.hasConfiguredKey('SUMMARIZER');
 
     if (hasRealKey) {
       try {
@@ -1383,6 +1380,7 @@ Return ONLY valid JSON with keys:
           : `Topic: ${topicClean}\nCourse: ${subject.courseCode} - ${subject.name} (${className})\nGenerate the complete classroom note now.`;
 
         const raw = await this.openAiService.chatCompletion({
+          taskType: 'SUMMARIZER',
           systemPrompt,
           userPrompt,
           temperature: 0.4,
@@ -1815,10 +1813,7 @@ Return ONLY valid JSON with keys:
     const instType = profile.school?.institutionType || 'SECONDARY';
     const clippedText = combinedSource.slice(0, 14000);
 
-    const hasRealKey =
-      Boolean(process.env.OPENAI_API_KEY) &&
-      process.env.OPENAI_API_KEY !== 'missing-openai-key' &&
-      !process.env.OPENAI_API_KEY?.includes('your_');
+    const hasRealKey = await this.openAiService.hasConfiguredKey('QUIZ');
 
     let aiQuestions: Array<{
       question: string;
@@ -1863,6 +1858,7 @@ Return ONLY valid JSON:
 }`;
 
         const raw = await this.openAiService.chatCompletion({
+          taskType: 'QUIZ',
           systemPrompt,
           userPrompt: `Teacher Note / Study Material:\n\n${clippedText}\n\nGenerate ${questionCount} ${difficulty} questions now.`,
           temperature: 0.35,

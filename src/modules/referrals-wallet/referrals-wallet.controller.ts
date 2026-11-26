@@ -8,6 +8,7 @@ import { ReferralsWalletService } from './referrals-wallet.service.js';
 import {
   ProcessWithdrawalStatusDto,
   ResolveAccountDto,
+  SaveBankAccountDto,
   SimulateReferralRewardDto,
   WithdrawalRequestDto,
 } from './dto/referrals-wallet.dto.js';
@@ -40,6 +41,14 @@ export class ReferralsWalletController {
   @Post('resolve-account')
   resolveAccount(@Body() dto: ResolveAccountDto) {
     return this.referralsWalletService.resolveBankAccount(dto);
+  }
+
+  @Post('bank-account')
+  saveBankAccount(
+    @Body() dto: SaveBankAccountDto,
+    @UserId() userId: string,
+  ) {
+    return this.referralsWalletService.saveBankAccountAndRecipient(userId, dto);
   }
 
   @Post('withdraw')

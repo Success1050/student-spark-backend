@@ -51,6 +51,85 @@ export class PdfParserService {
     }
   }
 
+  /**
+   * Extracts text page by page (in page order). Pages that fail to parse come back as ''.
+   * Used by the background note pipeline to decide, per page, whether OCR is needed.
+   */
+  async extractPageTexts(fileBuffer: Buffer): Promise<{ numPages: number; pages: string[] }> {
+    const pages: string[] = [];
+    const pagerender = async (pageData: any): Promise<string> => {
+      let text = '';
+      try {
+        const content = await pageData.getTextContent({
+          normalizeWhitespace: false,
+          disableCombineTextItems: false,
+        });
+        let lastY: number | undefined;
+        for (const item of content.items as Array<{ str: string; transform: number[] }>) {
+          if (lastY === undefined || lastY === item.transform[5]) {
+            text += item.str;
+          } else {
+            text += '\n' + item.str;
+          }
+          lastY = item.transform[5];
+        }
+      } catch {
+        text = '';
+      }
+      pages.push(text);
+      return text;
+    };
+
+    const pdfExtractModule = await import('pdf-extraction');
+    const pdfExtract = pdfExtractModule.default || pdfExtractModule;
+    const result = await pdfExtract(fileBuffer, { pagerender });
+    const numPages = Number(result?.numpages) || pages.length;
+    while (pages.length < numPages) pages.push('');
+    return { numPages, pages };
+  }
+
+  /** Strips scanner watermarks / page markers and reports whether a page has real text. */
+  cleanPageText(text: string): string {
+    return (text || '')
+      .replace(/--\s*\d+\s*of\s*\d+\s*--/g, '')
+      .replace(/CamScanner/gi, '')
+      .trim();
+  }
+
+  isPageTextUsable(text: string): boolean {
+    return this.cleanPageText(text).replace(/\s+/g, '').length >= 40;
+  }
+
+  /**
+   * Renders ONLY the given 1-based page numbers to base64 JPEGs.
+   * Called in small windows so a 600-page scanned textbook never sits in memory all at once.
+   */
+  async renderPagesToBase64(pdfBuffer: Buffer, pageNumbers: number[]): Promise<string[]> {
+    if (!pageNumbers.length) return [];
+    const savePath = `${os.tmpdir()}/pdf2pic_${Date.now()}_${randomUUID()}`;
+    fs.mkdirSync(savePath, { recursive: true });
+    try {
+      const converter = fromBuffer(pdfBuffer, {
+        density: 120,
+        saveFilename: 'page',
+        savePath,
+        format: 'jpg',
+        width: 1200,
+        height: 1200,
+      });
+      const results = await converter.bulk(pageNumbers, { responseType: 'base64' });
+      return (results || [])
+        .filter((r): r is typeof r & { base64: string } => Boolean(r && r.base64))
+        .map((r) => r.base64);
+    } finally {
+      try {
+        fs.rmSync(savePath, { recursive: true, force: true });
+      } catch (cleanupErr) {
+        this.logger.warn(`Cleanup warning: ${(cleanupErr as Error).message}`);
+      }
+    }
+  }
+
   async extractTextFromPdfBuffer(fileBuffer: Buffer): Promise<string> {
     let pdfText = '';
 

@@ -61,6 +61,7 @@ export class QuizGeneratorAiService {
 
     try {
       const raw = await this.openAiService.chatCompletion({
+        taskType: 'QUIZ',
         systemPrompt: `You are an expert university examiner.
 Generate a 10-question multiple-choice quiz based strictly on the provided note summary.
  Note: time_limit MUST be in seconds (e.g., 600 for 10 minutes).

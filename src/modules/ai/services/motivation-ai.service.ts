@@ -21,6 +21,7 @@ export class MotivationAiService {
     }
 
     const motivation = await this.openAiService.chatCompletion({
+      taskType: 'TUTOR',
       userPrompt:
         'Generate a short, 3-line motivational quote for students about focus, consistency, and learning. Keep it inspiring and original.',
       maxTokens: 60,

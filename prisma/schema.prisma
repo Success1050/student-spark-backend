@@ -16,7 +16,31 @@ enum UserRole {
   TEACHER
   SCHOOL_ADMIN
   SCHOOL_FINANCE
+  PARENT
   SUPER_ADMIN
+}
+
+enum SchoolAdStatus {
+  PENDING_REVIEW
+  ACTIVE
+  PAUSED
+  REJECTED
+  EXPIRED
+}
+
+enum AdmissionApplicationStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  ACCEPTED
+  REJECTED
+}
+
+enum CircularTargetAudience {
+  ALL_PARENTS_AND_STUDENTS
+  PARENTS_ONLY
+  STUDENTS_ONLY
+  STAFF_ONLY
+  SPECIFIC_CLASSES
 }
 
 enum MembershipStatus {
@@ -53,6 +77,13 @@ enum SchoolModule {
   ELIBRARY_MARKETPLACE
   AI_STUDY_TOOLS
   GAMES_ARCADE
+  INTER_SCHOOL_OLYMPIADS
+  INSTITUTION_VACANCIES
+  SUG_GOVERNANCE
+  COURSE_REP_PORTAL
+  LECTURER_ROYALTIES
+  PROMOTIONS_ENGINE
+  PARENT_TERMINAL_REPORTS
 }
 
 enum AttendanceStatus {
@@ -86,6 +117,7 @@ enum MarketplaceItemStatus {
   PENDING
   APPROVED
   REJECTED
+  REMOVED
 }
 
 enum MarketplaceVisibilityScope {
@@ -110,6 +142,70 @@ enum GameMatchStatus {
   CANCELLED
 }
 
+enum InstitutionCategory {
+  ALL
+  TERTIARY
+  NON_TERTIARY
+}
+
+enum SchoolSubscriptionStatus {
+  ACTIVE
+  TRIAL
+  EXPIRED
+  SUSPENDED
+  CANCELLED
+}
+
+enum OpportunityCategory {
+  SCHOLARSHIP
+  NEWS
+  JOB_VACANCY
+  ACADEMIC_EVENT
+  GRANT_HACKATHON
+}
+
+enum OpportunityStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  ARCHIVED
+}
+
+enum OpportunityTargetScope {
+  ALL
+  TERTIARY_ONLY
+  NON_TERTIARY_ONLY
+  INDEPENDENT_ONLY
+  SPECIFIC_SCHOOLS
+}
+
+enum SchoolVacancyType {
+  TEACHING
+  NON_TEACHING
+  INTERNSHIP
+  CAMPUS_JOB
+  FELLOWSHIP
+}
+
+enum SchoolVacancyAudience {
+  ALL_SCHOOL
+  STUDENTS_ONLY
+  STAFF_ONLY
+}
+
+enum BroadcastPriority {
+  NORMAL
+  IMPORTANT
+  URGENT
+}
+
+enum BroadcastTargetScope {
+  ALL_ADMINS
+  TERTIARY_ADMINS
+  NON_TERTIARY_ADMINS
+  SPECIFIC_SCHOOLS
+}
+
 // ============================================================================
 // 1. SUPERADMIN PLATFORM CONFIGURATION & SUBSCRIPTION PLANS
 // ============================================================================
@@ -122,6 +218,23 @@ model PlatformConfig {
   schoolReferralBountyPercent      Float    @default(10.0)
   schoolFeeTransactionFeePercent   Float    @default(1.5)
   minimumWithdrawalKobo            Int      @default(100000)
+  paystackConvenienceFeeKobo       Int      @default(30000)
+  aiProvider                       String   @default("OPENAI")
+  aiTutorModel                     String   @default("gpt-4o-mini")
+  aiSummarizerModel                String   @default("gpt-4o-mini")
+  aiQuizModel                      String   @default("gpt-4o-mini")
+  aiResearchModel                  String   @default("gpt-4o-mini")
+  geminiApiKeyOverride             String?
+  aiResearchSourcesJson            Json?
+  aiBookSourcesJson                Json?
+  aiResearchAutoEnabled            Boolean  @default(false)
+  aiResearchIntervalHours          Int      @default(24)
+  maintenanceMode                  Boolean  @default(false)
+  maintenanceMessage               String?
+  allowPublicSignups               Boolean  @default(true)
+  requireSuperAdminOtp             Boolean  @default(true)
+  enforceInstitutionSubscriptions  Boolean  @default(false)
+  enforceIndependentSubscriptions  Boolean  @default(false)
   updatedAt                        DateTime @updatedAt
   createdAt                        DateTime @default(now())
 
@@ -129,17 +242,25 @@ model PlatformConfig {
 }
 
 model SubscriptionPlan {
-  id          String        @id @default(uuid())
-  code        String        @unique
-  name        String
-  description String?
-  price       Int           @default(0)
-  currency    String        @default("NGN")
-  interval    String        @default("monthly")
-  isActive    Boolean       @default(true)
-  features    PlanFeature[]
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  id                  String        @id @default(uuid())
+  code                String        @unique
+  name                String
+  description         String?
+  price               Int           @default(0)
+  yearlyPriceNaira    Int           @default(0)
+  currency            String        @default("NGN")
+  interval            String        @default("monthly")
+  isDefaultFree       Boolean       @default(false)
+  enabledModules      String[]      @default([])
+  dailyNoteLimit      Int           @default(2)
+  dailyStudyPlanLimit Int           @default(1)
+  dailyQuizLimit      Int           @default(2)
+  dailyPqLimit        Int           @default(2)
+  dailyAiTutorLimit   Int           @default(15)
+  isActive            Boolean       @default(true)
+  features            PlanFeature[]
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
 
   @@map("subscription_plans")
 }
@@ -155,18 +276,24 @@ model PlanFeature {
 }
 
 model SchoolSubscriptionTier {
-  id                String         @id @default(uuid())
-  code              String         @unique
-  name              String
-  description       String?
-  monthlyPriceNaira Int            @default(0)
-  yearlyPriceNaira  Int            @default(0)
-  maxStudentSeats   Int            @default(200)
-  enabledModules    SchoolModule[]
-  isActive          Boolean        @default(true)
-  schools           School[]
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  id                     String                      @id @default(uuid())
+  code                   String                      @unique
+  name                   String
+  description            String?
+  institutionCategory    InstitutionCategory         @default(ALL)
+  isDefaultFree          Boolean                     @default(false)
+  monthlyPriceNaira      Int                         @default(0)
+  yearlyPriceNaira       Int                         @default(0)
+  maxStudentSeats        Int                         @default(200)
+  maxStaffSeats          Int                         @default(50)
+  trialDays              Int                         @default(0)
+  enabledModules         SchoolModule[]
+  isActive               Boolean                     @default(true)
+  schools                School[]
+  previousHistoryEntries SchoolSubscriptionHistory[] @relation("SubHistoryPrevTier")
+  newHistoryEntries      SchoolSubscriptionHistory[] @relation("SubHistoryNewTier")
+  createdAt              DateTime                    @default(now())
+  updatedAt              DateTime                    @updatedAt
 
   @@map("school_subscription_tiers")
 }
@@ -176,24 +303,33 @@ model SchoolSubscriptionTier {
 // ============================================================================
 
 model School {
-  id                                 String                  @id @default(uuid())
+  id                                 String                   @id @default(uuid())
   name                               String
-  slug                               String                  @unique
-  schoolCode                         String                  @unique
-  institutionType                    InstitutionType         @default(SECONDARY)
+  slug                               String                   @unique
+  schoolCode                         String                   @unique
+  institutionType                    InstitutionType          @default(SECONDARY)
   logoUrl                            String?
-  primaryColor                       String                  @default("#EA580C")
-  secondaryColor                     String                  @default("#1E293B")
+  primaryColor                       String                   @default("#EA580C")
+  secondaryColor                     String                   @default("#1E293B")
   address                            String?
   contactEmail                       String?
   contactPhone                       String?
   tierId                             String?
-  tier                               SchoolSubscriptionTier? @relation(fields: [tierId], references: [id])
+  tier                               SchoolSubscriptionTier?  @relation(fields: [tierId], references: [id])
   enabledModules                     SchoolModule[]
-  maxSeats                           Int                     @default(200)
+  subscriptionStatus                 SchoolSubscriptionStatus @default(ACTIVE)
+  billingCycle                       String                   @default("free")
+  autoRenew                          Boolean                  @default(false)
+  customFreeModules                  SchoolModule[]           @default([])
+  customFreeModulesExpiresAt         DateTime?
+  maxSeats                           Int                      @default(200)
   subscriptionStart                  DateTime?
   subscriptionEnd                    DateTime?
-  isActive                           Boolean                 @default(true)
+  isActive                           Boolean                  @default(true)
+  suspendedAt                        DateTime?
+  suspendedById                      String?
+  suspensionReason                   String?
+  ratingScore                        Float                    @default(0)
   customMarketplaceCommissionPercent Float?
   defaultMinAttendancePercent        Float                   @default(75.0)
   terminologyConfig                  Json?
@@ -204,6 +340,19 @@ model School {
   strikeNoticeBody                   String?
   strikePausedAt                     DateTime?
   continuityUpdatedAt                DateTime?
+  tagline                            String?
+  aboutDescription                   String?                  @db.Text
+  bannerUrl                          String?
+  galleryImages                      String[]                 @default([])
+  websiteUrl                         String?
+  stateOrRegion                      String?
+  admissionsOpen                     Boolean                  @default(false)
+  admissionsSessionLabel             String?
+  admissionsRequirements             String?                  @db.Text
+  admissionsFeeNaira                 Int                      @default(0)
+  admissionsDeadlineAt               DateTime?
+  tuitionRangeLabel                  String?
+  facilitiesList                     String[]                 @default([])
 
   academicUnits             AcademicUnit[]
   departments               Department[]
@@ -251,6 +400,12 @@ model School {
   hostedTournaments         AcademicTournament[]        @relation("TournamentHostSchool")
   tournamentEntries         TournamentEntry[]
   tournamentSpectatorEvents TournamentSpectatorEvent[]
+  vacancies                 SchoolVacancy[]
+  subscriptionHistory       SchoolSubscriptionHistory[]
+  parentChildLinks          ParentChildLink[]
+  schoolCirculars           SchoolCircular[]
+  schoolAds                 SchoolAdCampaign[]
+  admissionApplications     AdmissionApplication[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -474,11 +629,21 @@ model User {
   schoolClass       SchoolClass?         @relation(fields: [classId], references: [id], onDelete: SetNull)
   studentCode       String?
   loginId           String?
-  mustChangePassword Boolean             @default(false)
-  plan              SubscriptionPlanType @default(free)
-  billingCycle      BillingCycle?
-  subscriptionStart DateTime?
-  subscriptionEnd   DateTime?
+  mustChangePassword         Boolean              @default(false)
+  isSuspended                Boolean              @default(false)
+  suspendedAt                DateTime?
+  suspendedById              String?
+  suspensionReason           String?
+  isSuperAdminActive         Boolean              @default(true)
+  superAdminPermissionTier   String?
+  invitedBySuperAdminId      String?
+  lastLoginAt                DateTime?
+  plan                       SubscriptionPlanType @default(free)
+  billingCycle               BillingCycle?
+  subscriptionStart          DateTime?
+  subscriptionEnd            DateTime?
+  customFreeFeatures         String[]             @default([])
+  customFreeFeaturesExpiresAt DateTime?
   streak            Int                  @default(0)
   longestStreak     Int                  @default(0)
   lastCompletedDate String?
@@ -565,6 +730,19 @@ model User {
   tournamentEntries         TournamentEntry[]          @relation("TournamentParticipant")
   registeredTournamentEntries TournamentEntry[]        @relation("TournamentRegistrar")
   tournamentSpectatorEvents TournamentSpectatorEvent[] @relation("TournamentSpectator")
+  reviewedOpportunities     CuratedOpportunity[]       @relation("OpportunityReviewer")
+  triggeredAiRuns           AiResearchRun[]            @relation("AiRunTrigger")
+  postedSchoolVacancies     SchoolVacancy[]            @relation("SchoolVacancyPoster")
+  sentSuperAdminBroadcasts  SuperAdminBroadcast[]      @relation("SuperAdminBroadcastSender")
+  performedSubscriptionChanges SchoolSubscriptionHistory[] @relation("SubHistoryActor")
+  moderatedMarketplaceItems MarketplaceItem[]          @relation("MarketplaceModerator")
+  parentLinks               ParentChildLink[]          @relation("ParentAccountLinks")
+  childLinks                ParentChildLink[]          @relation("ChildAccountLinks")
+  authoredCirculars         SchoolCircular[]           @relation("SchoolCircularAuthor")
+  createdSchoolAds          SchoolAdCampaign[]         @relation("SchoolAdCreator")
+  reviewedSchoolAds         SchoolAdCampaign[]         @relation("SchoolAdReviewer")
+  submittedAdmissions       AdmissionApplication[]     @relation("UserAdmissionApplications")
+  reviewedAdmissions        AdmissionApplication[]     @relation("AdmissionReviewer")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -773,6 +951,21 @@ model Note {
   listsOfTopic         Json                  @default("[]")
   fileUrl              String?
   isClassNote          Boolean               @default(false)
+  // Background AI summarization pipeline (large documents / full textbooks)
+  processingStatus     NoteProcessingStatus  @default(READY)
+  processingStage      String?
+  processingProgress   Int                   @default(100)
+  processingError      String?               @db.Text
+  pageCount            Int?
+  pagesProcessed       Int                   @default(0)
+  chunksTotal          Int                   @default(0)
+  chunksDone           Int                   @default(0)
+  sourceMimeType       String?
+  sourceFilePath       String?
+  usageRecordId        String?
+  processingStartedAt  DateTime?
+  processingFinishedAt DateTime?
+  sourceChunks         NoteSourceChunk[]
   quizzes              Quiz[]
   practiceQuestionSets PracticeQuestionSet[]
   createdAt            DateTime              @default(now())
@@ -780,7 +973,34 @@ model Note {
 
   @@index([userId])
   @@index([schoolId, classId])
+  @@index([processingStatus])
   @@map("notes")
+}
+
+enum NoteProcessingStatus {
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+}
+
+/// Extracted text slices of an uploaded note and their per-slice AI summary.
+/// Persisted so a long textbook job can resume after a crash / restart / retry
+/// without re-running OCR or re-summarizing finished slices.
+model NoteSourceChunk {
+  id         String   @id @default(uuid())
+  noteId     String
+  note       Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  index      Int
+  pageStart  Int?
+  pageEnd    Int?
+  sourceText String   @db.Text
+  result     Json?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([noteId, index])
+  @@map("note_source_chunks")
 }
 
 model Quiz {
@@ -1094,11 +1314,12 @@ model Wallet {
   availableBalanceKobo Int                 @default(0)
   pendingBalanceKobo   Int                 @default(0)
   totalWithdrawnKobo   Int                 @default(0)
-  bankName             String?
-  bankCode             String?
-  accountNumber        String?
-  accountName          String?
-  transactions         WalletTransaction[]
+  bankName              String?
+  bankCode              String?
+  accountNumber         String?
+  accountName           String?
+  paystackRecipientCode String?
+  transactions          WalletTransaction[]
   withdrawals          WithdrawalRequest[]
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -1144,9 +1365,13 @@ model WithdrawalRequest {
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   amountKobo      Int
   status          WithdrawalStatus @default(PENDING)
-  bankDetailsJson Json
-  rejectionReason String?
-  processedAt     DateTime?
+  bankDetailsJson        Json
+  paystackRecipientCode  String?
+  paystackTransferCode   String?
+  paystackTransferRef    String?          @unique
+  paystackTransferStatus String?
+  rejectionReason        String?
+  processedAt            DateTime?
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
 
@@ -1188,6 +1413,18 @@ model MarketplaceItem {
   downloadCount                   Int                   @default(0)
   customPlatformCommissionPercent Float?
   salesCount                      Int                   @default(0)
+  isPlatformOwned                 Boolean               @default(false)
+  isAiFetched                     Boolean               @default(false)
+  sourceProvider                  String?
+  originalSourceUrl               String?
+  sourceUrlHash                   String?               @unique
+  licenseType                     String?
+  aiQualityScore                  Int?
+  aiReviewNotes                   String?               @db.Text
+  moderationReason                String?
+  moderatedById                   String?
+  moderatedBy                     User?                 @relation("MarketplaceModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+  moderatedAt                     DateTime?
   purchases                       MarketplacePurchase[]
   createdAt                       DateTime              @default(now())
   updatedAt                       DateTime              @updatedAt
@@ -2238,4 +2475,254 @@ model TournamentSpectatorEvent {
 
   @@index([tournamentId, createdAt])
   @@map("tournament_spectator_events")
+}
+
+// ============================================================================
+// DAY 19: SUPERADMIN PORTAL, SUBSCRIPTIONS, AI OPPORTUNITIES & VACANCIES
+// ============================================================================
+
+model CuratedOpportunity {
+  id                  String                 @id @default(uuid())
+  category            OpportunityCategory    @default(SCHOLARSHIP)
+  status              OpportunityStatus      @default(PENDING_REVIEW)
+  title               String
+  summary             String                 @db.Text
+  fullContent         String?                @db.Text
+  organizationName    String?
+  locationOrCountry   String?
+  benefitOrSalary     String?
+  eligibilitySummary  String?                @db.Text
+  tags                String[]               @default([])
+  applyUrl            String
+  sourceName          String?
+  sourceDomain        String?
+  sourceUrlHash       String                 @unique
+  imageUrl            String?
+  deadlineAt          DateTime?
+  eventStartAt        DateTime?
+  isPinned            Boolean                @default(false)
+  isAiResearched      Boolean                @default(true)
+  aiConfidenceScore   Int                    @default(0)
+  aiVerificationNotes String?                @db.Text
+  targetScope         OpportunityTargetScope @default(ALL)
+  targetSchoolIds     String[]               @default([])
+  reviewedById        String?
+  reviewedBy          User?                  @relation("OpportunityReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt          DateTime?
+  publishedAt         DateTime?
+  rejectionReason     String?
+  viewsCount          Int                    @default(0)
+  applyClicksCount    Int                    @default(0)
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@index([status, category, publishedAt])
+  @@index([targetScope])
+  @@map("curated_opportunities")
+}
+
+model AiResearchRun {
+  id                String    @id @default(uuid())
+  runType           String    @default("OPPORTUNITIES")
+  triggeredById     String?
+  triggeredBy       User?     @relation("AiRunTrigger", fields: [triggeredById], references: [id], onDelete: SetNull)
+  categories        String[]  @default([])
+  customQuery       String?
+  sourcesScanned    Int       @default(0)
+  itemsFound        Int       @default(0)
+  itemsQueued       Int       @default(0)
+  duplicatesSkipped Int       @default(0)
+  status            String    @default("RUNNING")
+  errorLog          String?   @db.Text
+  providerUsed      String?
+  modelUsed         String?
+  createdAt         DateTime  @default(now())
+  completedAt       DateTime?
+
+  @@index([runType, createdAt])
+  @@map("ai_research_runs")
+}
+
+model SchoolVacancy {
+  id                     String                @id @default(uuid())
+  schoolId               String
+  school                 School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  postedById             String?
+  postedBy               User?                 @relation("SchoolVacancyPoster", fields: [postedById], references: [id], onDelete: SetNull)
+  title                  String
+  departmentOrUnit       String?
+  vacancyType            SchoolVacancyType     @default(TEACHING)
+  description            String                @db.Text
+  requirements           String?               @db.Text
+  salaryOrStipend        String?
+  applicationEmailOrLink String?
+  deadlineAt             DateTime?
+  targetAudience         SchoolVacancyAudience @default(ALL_SCHOOL)
+  isActive               Boolean               @default(true)
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+
+  @@index([schoolId, isActive, createdAt])
+  @@map("school_vacancies")
+}
+
+model SuperAdminBroadcast {
+  id                String               @id @default(uuid())
+  senderId          String?
+  sender            User?                @relation("SuperAdminBroadcastSender", fields: [senderId], references: [id], onDelete: SetNull)
+  subject           String
+  body              String               @db.Text
+  priority          BroadcastPriority    @default(NORMAL)
+  targetScope       BroadcastTargetScope @default(ALL_ADMINS)
+  targetSchoolIds   String[]             @default([])
+  recipientCount    Int                  @default(0)
+  deliveredChannels String[]             @default(["IN_APP", "PUSH", "EMAIL"])
+  createdAt         DateTime             @default(now())
+
+  @@index([createdAt])
+  @@map("super_admin_broadcasts")
+}
+
+model SchoolSubscriptionHistory {
+  id              String                  @id @default(uuid())
+  schoolId        String
+  school          School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  previousTierId  String?
+  previousTier    SchoolSubscriptionTier? @relation("SubHistoryPrevTier", fields: [previousTierId], references: [id], onDelete: SetNull)
+  newTierId       String?
+  newTier         SchoolSubscriptionTier? @relation("SubHistoryNewTier", fields: [newTierId], references: [id], onDelete: SetNull)
+  action          String
+  amountPaidNaira Int                     @default(0)
+  startDate       DateTime?
+  endDate         DateTime?
+  performedById   String?
+  performedBy     User?                   @relation("SubHistoryActor", fields: [performedById], references: [id], onDelete: SetNull)
+  notes           String?                 @db.Text
+  createdAt       DateTime                @default(now())
+
+  @@index([schoolId, createdAt])
+  @@map("school_subscription_history")
+}
+
+// ============================================================================
+// DAY 19B: PARENT / GUARDIAN PORTAL, MULTI-CHANNEL CIRCULARS,
+// INDEPENDENT-ONLY SCHOOL ADS & ADMISSIONS DIRECTORY
+// ============================================================================
+
+model ParentChildLink {
+  id                String   @id @default(uuid())
+  parentId          String
+  parent            User     @relation("ParentAccountLinks", fields: [parentId], references: [id], onDelete: Cascade)
+  studentId         String
+  student           User     @relation("ChildAccountLinks", fields: [studentId], references: [id], onDelete: Cascade)
+  schoolId          String
+  school            School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  relationship      String   @default("Parent / Guardian")
+  accessCode        String?
+  isPrimary         Boolean  @default(true)
+  canViewGrades     Boolean  @default(true)
+  canViewAttendance Boolean  @default(true)
+  canViewFees       Boolean  @default(true)
+  linkedById        String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([parentId, studentId])
+  @@index([parentId])
+  @@index([studentId])
+  @@index([schoolId])
+  @@map("parent_child_links")
+}
+
+model SchoolCircular {
+  id                   String                 @id @default(uuid())
+  schoolId             String
+  school               School                 @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  authorId             String?
+  author               User?                  @relation("SchoolCircularAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  referenceNo          String
+  title                String
+  body                 String                 @db.Text
+  category             String                 @default("GENERAL")
+  priority             BroadcastPriority      @default(NORMAL)
+  targetAudience       CircularTargetAudience @default(ALL_PARENTS_AND_STUDENTS)
+  targetClassIds       String[]               @default([])
+  channels             String[]               @default(["IN_APP", "PUSH", "EMAIL", "WHATSAPP_SMS", "PRINTABLE"])
+  attachmentUrl        String?
+  recipientCount       Int                    @default(0)
+  emailSentCount       Int                    @default(0)
+  smsWhatsappQueueJson Json?
+  isPinned             Boolean                @default(false)
+  publishedAt          DateTime               @default(now())
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+
+  @@index([schoolId, publishedAt])
+  @@map("school_circulars")
+}
+
+model SchoolAdCampaign {
+  id                String         @id @default(uuid())
+  schoolId          String
+  school            School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  createdById       String?
+  createdBy         User?          @relation("SchoolAdCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  reviewedById      String?
+  reviewedBy        User?          @relation("SchoolAdReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  headline          String
+  subheadline       String?
+  description       String         @db.Text
+  bannerImageUrl    String?
+  ctaLabel          String         @default("Explore & Apply")
+  ctaUrlOrAction    String?
+  targetStates      String[]       @default([])
+  highlightTags     String[]       @default([])
+  status            SchoolAdStatus @default(ACTIVE)
+  rejectionReason   String?
+  impressionsCount  Int            @default(0)
+  clicksCount       Int            @default(0)
+  applicationsCount Int            @default(0)
+  startsAt          DateTime       @default(now())
+  endsAt            DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([status, createdAt])
+  @@index([schoolId, status])
+  @@map("school_ad_campaigns")
+}
+
+model AdmissionApplication {
+  id                      String                     @id @default(uuid())
+  applicationNumber       String                     @unique
+  schoolId                String
+  school                  School                     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  applicantUserId         String?
+  applicantUser           User?                      @relation("UserAdmissionApplications", fields: [applicantUserId], references: [id], onDelete: SetNull)
+  sourceAdId              String?
+  applicantFullName       String
+  applicantEmail          String
+  applicantPhone          String
+  dateOfBirth             String?
+  gender                  String?
+  applyingForClassOrLevel String
+  preferredDepartment     String?
+  previousSchoolName      String?
+  academicSummaryOrGrades String?                    @db.Text
+  guardianName            String?
+  guardianPhone           String?
+  guardianEmail           String?
+  statementOfInterest     String?                    @db.Text
+  documentUrls            String[]                   @default([])
+  status                  AdmissionApplicationStatus @default(SUBMITTED)
+  adminDecisionNotes      String?                    @db.Text
+  reviewedById            String?
+  reviewedBy              User?                      @relation("AdmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt              DateTime?
+  createdAt               DateTime                   @default(now())
+  updatedAt               DateTime                   @updatedAt
+
+  @@index([schoolId, status, createdAt])
+  @@index([applicantUserId])
+  @@map("admission_applications")
 }
