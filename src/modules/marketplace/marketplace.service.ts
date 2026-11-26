@@ -33,151 +33,9 @@ export class MarketplaceService {
   ) {}
 
   /**
-   * Automatically seeds realistic curriculum materials across Universities, Polytechnics,
-   * and Secondary schools if the catalog is empty.
-   */
-  private async seedDefaultMaterialsIfEmpty() {
-    const count = await this.prisma.marketplaceItem.count();
-    if (count > 0) return;
-
-    // Use or create dedicated publisher account
-    let defaultSeller = await this.prisma.user.findUnique({
-      where: { email: 'author.publisher@studentspark.ng' },
-    });
-    if (!defaultSeller) {
-      defaultSeller = await this.prisma.user.create({
-        data: {
-          email: 'author.publisher@studentspark.ng',
-          fullName: 'Spark Academic Publishing House',
-          username: 'spark_publishers',
-          role: 'TEACHER',
-          referralCode: 'SPARKPUB' + Date.now().toString().slice(-4),
-        },
-      });
-    }
-
-    const sampleBooks = [
-      // 1. University Course Handout (Course/Class Shelf)
-      {
-        title: 'CSC 201: Data Structures & Algorithms Handout',
-        description:
-          'Comprehensive second-year computer science lecture notes covering arrays, linked lists, binary search trees, hash tables, and algorithm complexity analysis (Big-O).',
-        authorName: 'Dr. A. E. Okonjo',
-        courseCode: 'CSC 201',
-        institutionType: InstitutionType.UNIVERSITY,
-        visibilityScope: MarketplaceVisibilityScope.COURSE_OR_CLASS,
-        facultyName: 'Faculty of Science',
-        departmentName: 'Computer Science',
-        levelName: '200L',
-        termOrSemester: 'First Semester',
-        priceKobo: 0,
-        isFree: true,
-        encryptedFileUrl: 'https://cdn.studentspark.app/samples/csc201_algorithms.pdf',
-        pageCount: 64,
-        format: 'PDF',
-        status: MarketplaceItemStatus.APPROVED,
-      },
-      // 2. University General Course (Department & Faculty / School Library)
-      {
-        title: 'GST 101: Use of English & Communication Skills',
-        description:
-          'University-wide general study manual on grammar, essay composition, phonetics, reading comprehension, and examination techniques for undergraduate students.',
-        authorName: 'Prof. Florence Adebayo',
-        courseCode: 'GST 101',
-        institutionType: InstitutionType.UNIVERSITY,
-        visibilityScope: MarketplaceVisibilityScope.SCHOOL_WIDE,
-        facultyName: 'Faculty of Arts',
-        departmentName: 'General Studies',
-        levelName: '100L',
-        termOrSemester: 'First Semester',
-        priceKobo: 0,
-        isFree: true,
-        encryptedFileUrl: 'https://cdn.studentspark.app/samples/gst101_english.pdf',
-        pageCount: 92,
-        format: 'PDF',
-        status: MarketplaceItemStatus.APPROVED,
-      },
-      // 3. Polytechnic Programme Handout
-      {
-        title: 'COM 111: Introduction to Computing (ND 1 Comp Sci)',
-        description:
-          'National Diploma core module covering hardware architecture, operating system fundamentals, memory organization, and basic binary logic.',
-        authorName: 'Engr. Kenneth Balogun',
-        courseCode: 'COM 111',
-        institutionType: InstitutionType.POLYTECHNIC,
-        visibilityScope: MarketplaceVisibilityScope.COURSE_OR_CLASS,
-        facultyName: 'School of Technology',
-        departmentName: 'Computer Science',
-        levelName: 'ND 1',
-        termOrSemester: 'First Semester',
-        priceKobo: 50000, // ₦500
-        isFree: false,
-        encryptedFileUrl: 'https://cdn.studentspark.app/samples/com111_poly.pdf',
-        pageCount: 48,
-        format: 'PDF',
-        status: MarketplaceItemStatus.APPROVED,
-      },
-      // 4. Secondary School Handout (SS 2 Math)
-      {
-        title: 'Mathematics for Senior Secondary (SS 2 Curriculum)',
-        description:
-          'Step-by-step WAEC and NECO syllabus aligned workbook covering quadratic equations, logarithms, trigonometry, and circle geometry.',
-        authorName: 'Mrs. Chinyere Nwosu',
-        courseCode: 'MTH-SS2',
-        institutionType: InstitutionType.SECONDARY,
-        visibilityScope: MarketplaceVisibilityScope.COURSE_OR_CLASS,
-        facultyName: 'Senior Secondary',
-        departmentName: 'Science & Arts',
-        levelName: 'SS 2',
-        termOrSemester: 'Second Term',
-        priceKobo: 0,
-        isFree: true,
-        encryptedFileUrl: 'https://cdn.studentspark.app/samples/ss2_mathematics.pdf',
-        pageCount: 110,
-        format: 'PDF',
-        status: MarketplaceItemStatus.APPROVED,
-      },
-      // 5. Public Marketplace Verified Textbook
-      {
-        title: 'Mastering JAMB UTME & Post-UTME Physics: 1,000 Solved Questions',
-        description:
-          'High-yield past questions analysis with detailed workings, shortcut formulas, and examiner tips for secondary school graduates and 100L aspirants.',
-        authorName: 'Engr. Dayo Adeleke',
-        courseCode: 'PHY-JAMB',
-        institutionType: InstitutionType.UNIVERSITY,
-        visibilityScope: MarketplaceVisibilityScope.PUBLIC_MARKETPLACE,
-        facultyName: 'Physical Sciences',
-        departmentName: 'Physics',
-        levelName: 'UTME / 100L',
-        termOrSemester: 'Annual',
-        priceKobo: 120000, // ₦1,200
-        isFree: false,
-        encryptedFileUrl: 'https://cdn.studentspark.app/samples/jamb_physics.pdf',
-        pageCount: 180,
-        format: 'PDF',
-        status: MarketplaceItemStatus.APPROVED,
-      },
-    ];
-
-    for (const book of sampleBooks) {
-      await this.prisma.marketplaceItem.create({
-        data: {
-          ...book,
-          sellerId: defaultSeller.id,
-          schoolId: defaultSeller.schoolId,
-        },
-      });
-    }
-
-    this.logger.log('Seeded 5 sample E-Library curriculum books across scopes.');
-  }
-
-  /**
    * Retrieves materials according to active shelf and tenant hierarchy scopes.
    */
   async listItems(userId?: string, query: QueryMarketplaceDto = {}) {
-    await this.seedDefaultMaterialsIfEmpty();
-
     let user: any = null;
     if (userId) {
       user = await this.prisma.user.findUnique({
@@ -349,6 +207,7 @@ export class MarketplaceService {
             name: true,
             institutionType: true,
             schoolCode: true,
+            logoUrl: true,
           },
         },
         purchases: {
@@ -391,10 +250,12 @@ export class MarketplaceService {
         licenseType: item.licenseType || null,
         sourceProvider: item.sourceProvider || null,
         schoolName: item.school?.name || null,
+        schoolLogoUrl: item.school?.logoUrl || null,
         seller: {
           id: item.seller.id,
           name: item.seller.fullName || item.seller.username || 'Educator',
           role: item.seller.role,
+          avatarUrl: item.seller.avatarUrl || null,
         },
         createdAt: item.createdAt,
       };
@@ -417,7 +278,15 @@ export class MarketplaceService {
             avatarUrl: true,
           },
         },
-        school: true,
+        school: {
+          select: {
+            id: true,
+            name: true,
+            institutionType: true,
+            schoolCode: true,
+            logoUrl: true,
+          },
+        },
         purchases: {
           where: { buyerId: userId || '__NONE__' },
           select: { id: true, purchasedAt: true, offlineLicenseToken: true },

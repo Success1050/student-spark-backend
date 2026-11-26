@@ -203,7 +203,6 @@ export class SuperAdminAuthService {
       maskedEmail: this.maskEmail(user.email),
       message:
         'A 6-digit SuperAdmin verification code has been sent to your registered email.',
-      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {}),
     };
   }
 

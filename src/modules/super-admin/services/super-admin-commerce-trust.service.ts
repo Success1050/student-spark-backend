@@ -39,7 +39,7 @@ export class SuperAdminCommerceTrustService {
         where: { createdAt: { gte: since }, amountPaidNaira: { gt: 0 } },
         orderBy: { createdAt: 'desc' },
         include: {
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
           newTier: { select: { name: true, code: true } },
         },
       }),
@@ -55,7 +55,7 @@ export class SuperAdminCommerceTrustService {
               courseCode: true,
             },
           },
-          buyer: { select: { id: true, fullName: true, email: true } },
+          buyer: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
       this.prisma.financePayment.findMany({
@@ -66,7 +66,7 @@ export class SuperAdminCommerceTrustService {
         },
         orderBy: { paidAt: 'desc' },
         include: {
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
         },
       }),
     ]);
@@ -231,8 +231,9 @@ export class SuperAdminCommerceTrustService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               role: true,
-              school: { select: { id: true, name: true, schoolCode: true } },
+              school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
             },
           },
           wallet: {
@@ -344,10 +345,10 @@ export class SuperAdminCommerceTrustService {
           orderBy: { createdAt: 'desc' },
           include: {
             seller: {
-              select: { id: true, fullName: true, email: true, role: true },
+              select: { id: true, fullName: true, email: true, role: true, avatarUrl: true },
             },
-            school: { select: { id: true, name: true, schoolCode: true } },
-            moderatedBy: { select: { id: true, fullName: true } },
+            school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+            moderatedBy: { select: { id: true, fullName: true, avatarUrl: true } },
           },
         }),
         this.prisma.marketplaceItem.count({
@@ -708,8 +709,8 @@ export class SuperAdminCommerceTrustService {
           take: limit,
           orderBy: { createdAt: 'desc' },
           include: {
-            school: { select: { id: true, name: true, schoolCode: true } },
-            actor: { select: { id: true, fullName: true, email: true } },
+            school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+            actor: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
           },
         }),
       ]);
@@ -747,7 +748,8 @@ export class SuperAdminCommerceTrustService {
         take: limit,
         orderBy: { createdAt: 'desc' },
         include: {
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+          user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
     ]);
@@ -768,8 +770,8 @@ export class SuperAdminCommerceTrustService {
       this.prisma.academicTournament.findMany({
         orderBy: { createdAt: 'desc' },
         include: {
-          hostSchool: { select: { id: true, name: true, schoolCode: true } },
-          createdBy: { select: { id: true, fullName: true, role: true } },
+          hostSchool: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+          createdBy: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
           _count: { select: { entries: true, questions: true, spectatorEvents: true } },
         },
       }),
@@ -781,8 +783,8 @@ export class SuperAdminCommerceTrustService {
         take: 40,
         include: {
           tournament: { select: { id: true, title: true, code: true } },
-          user: { select: { id: true, fullName: true, email: true } },
-          school: { select: { id: true, name: true, schoolCode: true } },
+          user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
         },
       }),
     ]);
@@ -945,8 +947,8 @@ export class SuperAdminCommerceTrustService {
         take: limit,
         orderBy: { createdAt: 'desc' },
         include: {
-          school: { select: { id: true, name: true, schoolCode: true } },
-          reporter: { select: { id: true, fullName: true, email: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+          reporter: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
     ]);

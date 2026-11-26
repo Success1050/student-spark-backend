@@ -427,8 +427,14 @@ export class GamesService {
    * Resolves a user's real database full name & avatar for 1v1 battle rooms
    */
   async resolveUserProfile(userId?: string, fallbackName?: string, fallbackAvatar?: string) {
-    if (fallbackName && fallbackName !== 'Scholar' && fallbackName !== 'Host Scholar' && fallbackName !== 'Challenger') {
-      return { fullName: fallbackName, avatarUrl: fallbackAvatar };
+    const hasRealName =
+      !!fallbackName &&
+      fallbackName !== 'Scholar' &&
+      fallbackName !== 'Host Scholar' &&
+      fallbackName !== 'Challenger';
+    // Client already supplied both a real name and a photo: nothing to look up.
+    if (hasRealName && fallbackAvatar) {
+      return { fullName: fallbackName as string, avatarUrl: fallbackAvatar };
     }
     if (!userId || userId === 'guest-player') {
       return { fullName: fallbackName || 'Scholar', avatarUrl: fallbackAvatar };
@@ -440,7 +446,9 @@ export class GamesService {
       });
       if (user) {
         return {
-          fullName: user.fullName || user.email.split('@')[0],
+          fullName: hasRealName
+            ? (fallbackName as string)
+            : user.fullName || user.email.split('@')[0],
           avatarUrl: user.avatarUrl || fallbackAvatar,
         };
       }
@@ -956,6 +964,7 @@ Respond ONLY with a valid JSON array of 5 objects, no markdown:
         school: {
           select: {
             name: true,
+            logoUrl: true,
           },
         },
       },
@@ -972,6 +981,7 @@ Respond ONLY with a valid JSON array of 5 objects, no markdown:
       xpPoints: u.xpPoints,
       streak: u.streak,
       schoolName: u.school?.name || 'Independent Scholar',
+      schoolLogoUrl: u.school?.logoUrl || null,
       rankBadge: calculateRank(u.xpPoints).badge,
       rankTitle: calculateRank(u.xpPoints).rankName,
     }));

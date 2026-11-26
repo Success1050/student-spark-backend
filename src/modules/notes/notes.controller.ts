@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, Param } from '@nestjs/common';
+import { Controller, Delete, Get, Param, Req } from '@nestjs/common';
 import { NotesService } from './notes.service.js';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
 
@@ -12,12 +12,20 @@ export class NotesController {
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.notesService.findOneById(id);
+  findOne(@Param('id') id: string, @UserId() userId: string, @Req() req: any) {
+    return this.notesService.findOneById(id, {
+      id: userId,
+      role: req?.user?.role,
+      schoolId: req?.user?.schoolId ?? null,
+    });
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.notesService.deleteNote(id);
+  remove(@Param('id') id: string, @UserId() userId: string, @Req() req: any) {
+    return this.notesService.deleteNote(id, {
+      id: userId,
+      role: req?.user?.role,
+      schoolId: req?.user?.schoolId ?? null,
+    });
   }
 }

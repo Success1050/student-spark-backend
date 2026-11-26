@@ -1,7 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
   ConnectedSocket,
-  MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
   SubscribeMessage,
@@ -9,6 +8,8 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { jwtVerify } from 'jose';
+import { getJwtSecretKey } from '../../../common/utils/user-extractor.util.js';
 
 /**
  * Real-Time In-App Notification Gateway (Socket.io)
@@ -23,13 +24,30 @@ export class InAppNotificationGateway
   @WebSocketServer()
   server: Server;
 
-  handleConnection(client: Socket) {
-    const userId =
-      (client.handshake.query?.userId as string) ||
-      (client.handshake.auth?.userId as string);
-    if (userId) {
+  /**
+   * SECURITY: the room is derived ONLY from a cryptographically verified access token
+   * (handshake.auth.token or Authorization header). A raw ?userId= is no longer trusted,
+   * otherwise anyone could listen to another user's notifications.
+   */
+  async handleConnection(client: Socket) {
+    const raw =
+      (client.handshake.auth?.token as string | undefined) ||
+      (client.handshake.headers?.authorization as string | undefined) ||
+      '';
+    const token = raw.startsWith('Bearer ') ? raw.slice(7).trim() : raw.trim();
+    if (!token) {
+      client.disconnect(true);
+      return;
+    }
+    try {
+      const { payload } = await jwtVerify(token, getJwtSecretKey(), { algorithms: ['HS256'] });
+      const userId = String((payload as any).sub || (payload as any).id || '');
+      if (!userId || (payload as any).type === 'refresh') throw new Error('bad token');
+      client.data.userId = userId;
       void client.join(`user:${userId}`);
       this.logger.debug(`Socket ${client.id} joined room user:${userId}`);
+    } catch {
+      client.disconnect(true);
     }
   }
 
@@ -38,13 +56,12 @@ export class InAppNotificationGateway
   }
 
   @SubscribeMessage('register')
-  handleRegister(
-    @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { userId?: string },
-  ) {
-    if (payload?.userId) {
-      void client.join(`user:${payload.userId}`);
-      return { joined: `user:${payload.userId}` };
+  handleRegister(@ConnectedSocket() client: Socket) {
+    // Kept for older clients: only ever (re)joins the verified user's own room.
+    const userId = client.data?.userId as string | undefined;
+    if (userId) {
+      void client.join(`user:${userId}`);
+      return { joined: `user:${userId}` };
     }
     return { joined: null };
   }

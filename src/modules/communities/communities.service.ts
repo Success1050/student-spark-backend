@@ -80,6 +80,7 @@ const SENDER_SELECT = {
       name: true,
       schoolCode: true,
       institutionType: true,
+      logoUrl: true,
     },
   },
 };
@@ -185,7 +186,7 @@ export class CommunitiesService {
       const [school, units, departments, classes] = await Promise.all([
         this.prisma.school.findUnique({
           where: { id: schoolId },
-          select: { id: true, name: true, schoolCode: true, institutionType: true },
+          select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true },
         }),
         this.prisma.academicUnit.findMany({
           where: { schoolId },
@@ -341,7 +342,7 @@ export class CommunitiesService {
         role: true,
         schoolId: true,
         school: {
-          select: { id: true, name: true, schoolCode: true, institutionType: true },
+          select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true },
         },
       },
     });
@@ -922,7 +923,7 @@ export class CommunitiesService {
         avatarUrl: true,
         schoolId: true,
         school: {
-          select: { id: true, name: true, schoolCode: true, institutionType: true },
+          select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true },
         },
         studentProfile: {
           select: {
@@ -941,6 +942,7 @@ export class CommunitiesService {
       avatarUrl: u.avatarUrl,
       schoolName: u.school?.name || 'Independent Learner',
       schoolCode: u.school?.schoolCode || 'IND',
+      schoolLogoUrl: u.school?.logoUrl || null,
       isSameCampus: !!me.schoolId && u.schoolId === me.schoolId,
       levelOrClass: u.studentProfile?.schoolClass?.name || u.studentProfile?.level || null,
       departmentName: u.studentProfile?.department?.name || null,

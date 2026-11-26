@@ -235,6 +235,10 @@ model PlatformConfig {
   requireSuperAdminOtp             Boolean  @default(true)
   enforceInstitutionSubscriptions  Boolean  @default(false)
   enforceIndependentSubscriptions  Boolean  @default(false)
+  // AI note summarization gating (super admin controlled)
+  requireSubscriptionForLargeNotes Boolean  @default(false)
+  largeNotePageThreshold           Int      @default(60)
+  requireSubscriptionForOcr        Boolean  @default(false)
   updatedAt                        DateTime @updatedAt
   createdAt                        DateTime @default(now())
 
@@ -956,6 +960,7 @@ model Note {
   processingStage      String?
   processingProgress   Int                   @default(100)
   processingError      String?               @db.Text
+  processingErrorCode  String?
   pageCount            Int?
   pagesProcessed       Int                   @default(0)
   chunksTotal          Int                   @default(0)

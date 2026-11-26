@@ -79,7 +79,7 @@ export class AssessmentsGradingService {
   async ensureDefaultTerms(schoolId: string) {
     const school = await this.prisma.school.findUnique({
       where: { id: schoolId },
-      select: { id: true, name: true, institutionType: true },
+      select: { id: true, name: true, institutionType: true, logoUrl: true },
     });
     if (!school) {
       throw new NotFoundException('Institution not found.');
@@ -173,7 +173,7 @@ export class AssessmentsGradingService {
     const [school, user] = await Promise.all([
       this.prisma.school.findUnique({
         where: { id: schoolId },
-        select: { id: true, name: true, institutionType: true },
+        select: { id: true, name: true, institutionType: true, logoUrl: true },
       }),
       userId
         ? this.prisma.user.findUnique({
@@ -659,6 +659,7 @@ export class AssessmentsGradingService {
             id: true,
             name: true,
             institutionType: true,
+            logoUrl: true,
           },
         },
         schoolClass: {
@@ -724,6 +725,7 @@ export class AssessmentsGradingService {
             id: true,
             name: true,
             institutionType: true,
+            logoUrl: true,
             defaultMinAttendancePercent: true,
           },
         },
@@ -1072,7 +1074,7 @@ export class AssessmentsGradingService {
   async getSchoolAssessmentConfig(userId: string, schoolId: string) {
     const school = await this.prisma.school.findUnique({
       where: { id: schoolId },
-      select: { id: true, name: true, institutionType: true },
+      select: { id: true, name: true, institutionType: true, logoUrl: true },
     });
     if (!school) {
       throw new NotFoundException('Institution not found.');
@@ -1105,6 +1107,7 @@ export class AssessmentsGradingService {
         id: school.id,
         name: school.name,
         institutionType: school.institutionType,
+        logoUrl: school.logoUrl ?? null,
         isTertiary: this.isTertiaryInstitution(school.institutionType),
       },
       config,
@@ -1119,7 +1122,7 @@ export class AssessmentsGradingService {
   ) {
     const school = await this.prisma.school.findUnique({
       where: { id: schoolId },
-      select: { id: true, name: true, institutionType: true },
+      select: { id: true, name: true, institutionType: true, logoUrl: true },
     });
     if (!school) {
       throw new NotFoundException('Institution not found.');
@@ -1530,6 +1533,7 @@ export class AssessmentsGradingService {
         className: subject.schoolClass.name,
         schoolId: subject.schoolId,
         schoolName: subject.school.name,
+        schoolLogoUrl: subject.school.logoUrl ?? null,
         institutionType: subject.school.institutionType,
         isTertiary: this.isTertiaryInstitution(subject.school.institutionType),
       },
@@ -1981,6 +1985,7 @@ export class AssessmentsGradingService {
         id: schoolClass.school.id,
         name: schoolClass.school.name,
         institutionType: schoolClass.school.institutionType,
+        logoUrl: schoolClass.school.logoUrl ?? null,
         isTertiary,
       },
       schoolClass: {
@@ -2264,6 +2269,7 @@ export class AssessmentsGradingService {
           id: true,
           fullName: true,
           email: true,
+          avatarUrl: true,
           loginId: true,
           studentCode: true,
           studentProfile: {
@@ -2379,6 +2385,7 @@ export class AssessmentsGradingService {
         studentId,
         fullName: studentUser?.fullName || row.fullName,
         email: studentUser?.email || null,
+        avatarUrl: studentUser?.avatarUrl ?? row.avatarUrl ?? null,
         matricOrAdmissionNo: resolvedUniqueId,
         loginId: studentUser?.loginId ?? null,
         studentCode: studentUser?.studentCode ?? null,
@@ -2641,6 +2648,7 @@ export class AssessmentsGradingService {
         id: schoolClass.school.id,
         name: schoolClass.school.name,
         institutionType: schoolClass.school.institutionType,
+        logoUrl: schoolClass.school.logoUrl ?? null,
         isTertiary: this.isTertiaryInstitution(
           schoolClass.school.institutionType,
         ),
@@ -2881,6 +2889,7 @@ export class AssessmentsGradingService {
         id: true,
         fullName: true,
         email: true,
+        avatarUrl: true,
         schoolId: true,
         classId: true,
         studentProfile: {
@@ -3031,6 +3040,7 @@ export class AssessmentsGradingService {
         id: user.id,
         fullName: user.fullName || 'Student',
         email: user.email,
+        avatarUrl: user.avatarUrl ?? null,
         matricOrAdmissionNo: user.studentProfile?.matricOrAdmissionNo ?? null,
         level:
           user.studentProfile?.level ??
@@ -3580,6 +3590,7 @@ export class AssessmentsGradingService {
         id: school.id,
         name: school.name,
         institutionType: school.institutionType,
+        logoUrl: school.logoUrl ?? null,
         isTertiary,
       },
       scope: {
@@ -3635,7 +3646,7 @@ export class AssessmentsGradingService {
     const [school, user] = await Promise.all([
       this.prisma.school.findUnique({
         where: { id: schoolId },
-        select: { id: true, name: true, institutionType: true },
+        select: { id: true, name: true, institutionType: true, logoUrl: true },
       }),
       this.prisma.user.findUnique({
         where: { id: userId },
@@ -3715,6 +3726,7 @@ export class AssessmentsGradingService {
         id: school.id,
         name: school.name,
         institutionType: school.institutionType,
+        logoUrl: school.logoUrl ?? null,
         isTertiary: this.isTertiaryInstitution(school.institutionType),
       },
       sessions: sessions.map((s) => ({

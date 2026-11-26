@@ -322,7 +322,7 @@ export class AuthService {
       },
     });
 
-    console.log(`[AUTH OTP] 🔑 Verification code for ${user.email} is: ${code} (Ticket: ${tempTicket})`);
+    console.log(`[AUTH OTP] Verification code issued for ${this.maskEmail(user.email)}`);
 
     // Dispatch email notification
     void this.emailProvider
@@ -345,7 +345,7 @@ export class AuthService {
         `,
       })
       .catch((err) => {
-        console.warn(`[OTP] Email delivery failed for ${user.email}. Code is: ${code}`, err?.message);
+        console.warn(`[OTP] Email delivery failed for ${user.email}`, err?.message);
       });
 
     return {
@@ -353,7 +353,6 @@ export class AuthService {
       tempTicket,
       maskedEmail: this.maskEmail(user.email),
       message: 'A 6-digit verification code has been sent to your registered email.',
-      ...(process.env.NODE_ENV !== 'production' ? { devOtp: code } : {}),
     };
   }
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { v2 as cloudinary } from 'cloudinary';
 
 /**
@@ -143,7 +143,7 @@ export class StorageService {
   async uploadImageBuffer(
     fileBuffer: Buffer,
     fileName: string,
-    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' = 'sug-candidates',
+    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' | 'school-logos' = 'sug-candidates',
   ): Promise<{ filePath: string; publicUrl: string }> {
     this.logger.log(`Uploading image ${fileName} (${fileBuffer.byteLength} bytes) to Cloudinary/${folder}`);
 
@@ -169,6 +169,42 @@ export class StorageService {
       );
       uploadStream.end(fileBuffer);
     });
+  }
+
+  /**
+   * Validates an uploaded profile/logo image (type + size) and uploads it.
+   * Accepts JPEG, PNG or WEBP up to 5 MB. Returns the public HTTPS URL.
+   */
+  async uploadProfileImage(
+    file: { buffer?: Buffer; mimetype?: string; size?: number; originalname?: string } | undefined,
+    folder: 'avatars' | 'school-logos',
+    ownerKey: string,
+  ): Promise<string> {
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    if (!file?.buffer?.byteLength) {
+      throw new BadRequestException('No image uploaded');
+    }
+    if (!file.mimetype || !allowed.includes(file.mimetype.toLowerCase())) {
+      throw new BadRequestException('Only JPEG, PNG or WEBP images are allowed');
+    }
+    if (file.buffer.byteLength > 5 * 1024 * 1024) {
+      throw new BadRequestException('Image must be 5 MB or smaller');
+    }
+    // Verify magic bytes so a renamed non-image can't be stored as an "image".
+    const b = file.buffer;
+    const isJpeg = b[0] === 0xff && b[1] === 0xd8;
+    const isPng = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+    const isWebp = b.slice(0, 4).toString('ascii') === 'RIFF' && b.slice(8, 12).toString('ascii') === 'WEBP';
+    if (!isJpeg && !isPng && !isWebp) {
+      throw new BadRequestException('The uploaded file is not a valid image');
+    }
+    const safeKey = ownerKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'img';
+    const { publicUrl } = await this.uploadImageBuffer(
+      file.buffer,
+      `${safeKey}_${Date.now()}`,
+      folder,
+    );
+    return publicUrl;
   }
 
   async deleteFile(filePath: string): Promise<void> {

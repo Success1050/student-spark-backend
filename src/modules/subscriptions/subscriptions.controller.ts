@@ -25,7 +25,7 @@ export class SubscriptionsController {
   ) {
     return this.subscriptionsService.verifyPaystackPayment({
       ...body,
-      userId: userId || body.userId || '',
+      userId: userId || '',
     });
   }
 }

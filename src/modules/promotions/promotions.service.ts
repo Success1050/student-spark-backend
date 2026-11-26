@@ -263,7 +263,7 @@ export class PromotionsService {
     ] = await Promise.all([
       this.prisma.school.findUnique({
         where: { id: schoolId },
-        select: { id: true, name: true, schoolCode: true, institutionType: true },
+        select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true },
       }),
       this.prisma.academicSession.findMany({
         where: { schoolId },
@@ -290,7 +290,7 @@ export class PromotionsService {
       this.prisma.promotionClassReview.findMany({
         where: { schoolId },
         include: {
-          reviewedBy: { select: { id: true, fullName: true, role: true } },
+          reviewedBy: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
         },
       }),
       this.prisma.studentInvoice.groupBy({
@@ -306,8 +306,8 @@ export class PromotionsService {
       this.prisma.promotionBatch.findMany({
         where: { schoolId },
         include: {
-          executedBy: { select: { id: true, fullName: true } },
-          rolledBackBy: { select: { id: true, fullName: true } },
+          executedBy: { select: { id: true, fullName: true, avatarUrl: true } },
+          rolledBackBy: { select: { id: true, fullName: true, avatarUrl: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 12,
@@ -451,6 +451,7 @@ export class PromotionsService {
             ? {
                 confirmedAt: review.confirmedAt,
                 reviewedByName: review.reviewedBy?.fullName || 'Form Teacher',
+                reviewedByAvatarUrl: review.reviewedBy?.avatarUrl ?? null,
                 exceptionsCount: Object.keys(teacherExceptions).length,
               }
             : null,
@@ -540,7 +541,7 @@ export class PromotionsService {
       this.fetchActiveSchoolStudents(schoolId, classId),
       this.prisma.promotionClassReview.findFirst({
         where: { schoolId, classId },
-        include: { reviewedBy: { select: { id: true, fullName: true } } },
+        include: { reviewedBy: { select: { id: true, fullName: true, avatarUrl: true } } },
       }),
     ]);
 
@@ -652,6 +653,7 @@ export class PromotionsService {
         ? {
             confirmedAt: review.confirmedAt,
             reviewedByName: review.reviewedBy?.fullName || 'Form Teacher',
+            reviewedByAvatarUrl: review.reviewedBy?.avatarUrl ?? null,
             exceptionsCount: Object.keys(teacherExceptions).length,
           }
         : null,
@@ -1594,8 +1596,8 @@ export class PromotionsService {
     const batches = await this.prisma.promotionBatch.findMany({
       where: { schoolId },
       include: {
-        executedBy: { select: { id: true, fullName: true } },
-        rolledBackBy: { select: { id: true, fullName: true } },
+        executedBy: { select: { id: true, fullName: true, avatarUrl: true } },
+        rolledBackBy: { select: { id: true, fullName: true, avatarUrl: true } },
         _count: { select: { entries: true } },
       },
       orderBy: { createdAt: 'desc' },

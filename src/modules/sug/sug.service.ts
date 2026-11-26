@@ -420,6 +420,7 @@ export class SugService {
           candidates: {
             where: { isApproved: true },
             orderBy: [{ voteCount: 'desc' }, { createdAt: 'asc' }],
+            include: { student: { select: { avatarUrl: true } } },
           },
           votes: {
             where: { voterId: userId },
@@ -605,7 +606,7 @@ export class SugService {
             id: c.id,
             studentId: c.studentId,
             fullName: c.fullName,
-            photoUrl: c.photoUrl,
+            photoUrl: c.photoUrl || c.student?.avatarUrl || null,
             departmentName: c.departmentName,
             facultyName: c.facultyName,
             levelCode: c.levelCode,
@@ -1840,7 +1841,7 @@ export class SugService {
         },
         include: {
           role: { select: { title: true, tier: true } },
-          school: { select: { id: true, name: true, institutionType: true } },
+          school: { select: { id: true, name: true, institutionType: true, logoUrl: true } },
           user: { select: { id: true, fullName: true, avatarUrl: true } },
           department: { select: { name: true } },
         },
@@ -1850,8 +1851,8 @@ export class SugService {
       this.prisma.sugPost.findMany({
         where: { isInternalOnly: false, isNationwidePublic: true },
         include: {
-          school: { select: { id: true, name: true } },
-          author: { select: { id: true, fullName: true } },
+          school: { select: { id: true, name: true, logoUrl: true } },
+          author: { select: { id: true, fullName: true, avatarUrl: true } },
         },
         orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }],
         take: 50,
@@ -1868,6 +1869,7 @@ export class SugService {
         tier: l.role.tier,
         schoolId: l.schoolId,
         schoolName: l.school.name,
+        schoolLogoUrl: l.school.logoUrl || null,
         institutionType: l.school.institutionType,
         departmentName: l.department?.name || null,
         tenureLabel: l.tenureLabel,

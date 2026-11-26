@@ -214,6 +214,7 @@ export class LiveRankingsService {
           return {
             studentId: r.studentId,
             fullName: r.fullName,
+            avatarUrl: r.avatarUrl ?? null,
             className: r.className,
             newRank: r.rank!,
             previousRank: prev,
@@ -881,6 +882,7 @@ export class LiveRankingsService {
       levelCode: string;
       levelLabel: string;
       leaderName: string | null;
+      leaderAvatarUrl?: string | null;
       leaderScore: number | null;
       rows: LiveRankingRow[];
     }> = [];
@@ -941,6 +943,7 @@ export class LiveRankingsService {
           levelCode: bucket.levelCode,
           levelLabel: bucket.levelLabel,
           leaderName: topRow?.fullName || null,
+          leaderAvatarUrl: topRow?.avatarUrl ?? null,
           leaderScore: topRow
             ? activeMetricMode === 'CUMULATIVE_CGPA'
               ? topRow.cgpa

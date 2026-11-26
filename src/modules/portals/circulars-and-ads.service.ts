@@ -170,7 +170,7 @@ export class CircularsAndAdsService {
             contactPhone: true,
           },
         },
-        author: { select: { id: true, fullName: true, role: true } },
+        author: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
       },
       orderBy: [{ isPinned: 'desc' }, { publishedAt: 'desc' }],
       take: 40,
@@ -395,7 +395,7 @@ export class CircularsAndAdsService {
             contactPhone: true,
           },
         },
-        author: { select: { id: true, fullName: true, role: true } },
+        author: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
       },
     });
 

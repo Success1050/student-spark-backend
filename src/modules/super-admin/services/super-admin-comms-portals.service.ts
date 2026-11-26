@@ -66,7 +66,7 @@ export class SuperAdminCommsPortalsService {
         take: limit,
         orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }],
         include: {
-          reviewedBy: { select: { id: true, fullName: true, email: true } },
+          reviewedBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
       this.prisma.curatedOpportunity.groupBy({
@@ -343,7 +343,7 @@ export class SuperAdminCommsPortalsService {
       orderBy: { createdAt: 'desc' },
       take: 30,
       include: {
-        triggeredBy: { select: { id: true, fullName: true, email: true } },
+        triggeredBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
       },
     });
     return { success: true, runs };
@@ -460,7 +460,7 @@ export class SuperAdminCommsPortalsService {
         take: safeLimit,
         orderBy: { createdAt: 'desc' },
         include: {
-          sender: { select: { id: true, fullName: true, email: true } },
+          sender: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
     ]);
@@ -574,6 +574,7 @@ export class SuperAdminCommsPortalsService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               loginId: true,
               lastLoginAt: true,
               createdAt: true,
@@ -584,6 +585,7 @@ export class SuperAdminCommsPortalsService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               studentProfile: {
                 select: {
                   matricOrAdmissionNo: true,
@@ -600,6 +602,7 @@ export class SuperAdminCommsPortalsService {
               id: true,
               name: true,
               schoolCode: true,
+              logoUrl: true,
               institutionType: true,
             },
           },
@@ -626,10 +629,11 @@ export class SuperAdminCommsPortalsService {
               id: true,
               name: true,
               schoolCode: true,
+              logoUrl: true,
               institutionType: true,
             },
           },
-          author: { select: { id: true, fullName: true, email: true } },
+          author: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
         orderBy: { publishedAt: 'desc' },
         take: 40,
@@ -653,11 +657,12 @@ export class SuperAdminCommsPortalsService {
               id: true,
               name: true,
               schoolCode: true,
+              logoUrl: true,
               institutionType: true,
             },
           },
-          createdBy: { select: { id: true, fullName: true, email: true } },
-          reviewedBy: { select: { id: true, fullName: true, email: true } },
+          createdBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
+          reviewedBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 40,
@@ -682,10 +687,11 @@ export class SuperAdminCommsPortalsService {
               id: true,
               name: true,
               schoolCode: true,
+              logoUrl: true,
               institutionType: true,
             },
           },
-          reviewedBy: { select: { id: true, fullName: true } },
+          reviewedBy: { select: { id: true, fullName: true, avatarUrl: true } },
         },
         orderBy: { createdAt: 'desc' },
         take: 60,
@@ -725,7 +731,7 @@ export class SuperAdminCommsPortalsService {
   ) {
     const existing = await this.prisma.schoolAdCampaign.findUnique({
       where: { id },
-      include: { school: { select: { id: true, name: true } } },
+      include: { school: { select: { id: true, name: true, logoUrl: true } } },
     });
     if (!existing) throw new NotFoundException('School ad campaign not found');
 

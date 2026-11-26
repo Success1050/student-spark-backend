@@ -13,6 +13,7 @@ import { Server, Socket } from 'socket.io';
 export interface LiveRankingMover {
   studentId: string;
   fullName: string;
+  avatarUrl?: string | null;
   className: string;
   newRank: number;
   previousRank: number | null;

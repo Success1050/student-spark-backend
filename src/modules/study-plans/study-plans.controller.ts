@@ -24,7 +24,7 @@ export class StudyPlansController {
   ) {
     return this.studyPlansService.updateCompletedTasks(
       planId,
-      userId || body.userId || '',
+      userId || '',
       body.completedTaskIds || [],
     );
   }

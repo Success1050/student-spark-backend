@@ -28,6 +28,40 @@ export class UsageTrackingService {
     private readonly entitlements?: SchoolEntitlementsService,
   ) {}
 
+  /**
+   * True when the user is on a PAID plan: an active non-free school tier (school members)
+   * or an active non-free independent plan. Used for premium-only features such as
+   * summarizing full textbooks / scanned (OCR) documents.
+   */
+  async hasPaidAccess(userId: string): Promise<boolean> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        plan: true,
+        role: true,
+        schoolId: true,
+        subscriptionEnd: true,
+        memberships: { orderBy: { isDefault: 'desc' }, take: 1, select: { schoolId: true } },
+      },
+    });
+    if (!user) return false;
+    if (String(user.role).toUpperCase() === 'SUPER_ADMIN') return true;
+
+    const schoolId = user.memberships?.[0]?.schoolId || user.schoolId || null;
+    if (schoolId && this.entitlements) {
+      const snap = await this.entitlements.getSchoolEntitlementSnapshot(schoolId);
+      if (snap && !snap.isPlanExpired && !snap.isFreeTier) return true;
+    }
+
+    if (this.entitlements) {
+      const ind = await this.entitlements.getIndependentEntitlementSnapshot(userId);
+      if (ind && !ind.isPlanExpired && !ind.isFreeTier) return true;
+    }
+
+    const notExpired = !user.subscriptionEnd || user.subscriptionEnd.getTime() > Date.now();
+    return user.plan !== 'free' && notExpired;
+  }
+
   async verifyQuota(
     userId: string,
     actionType: TrackedAction,

@@ -4,7 +4,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-$HOME/student-spark}"
 APP_NAME="${APP_NAME:-studentspark-api}"
 BRANCH="${BRANCH:-main}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8083/}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8083/health}"
 
 echo "=========================================="
 echo " Deploying $APP_NAME from branch $BRANCH"

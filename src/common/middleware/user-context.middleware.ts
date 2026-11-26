@@ -1,6 +1,7 @@
 import { Injectable, NestMiddleware, Optional } from '@nestjs/common';
 import { SchoolEntitlementsService } from '../../modules/entitlements/school-entitlements.service.js';
-import { extractUserId } from '../utils/user-extractor.util.js';
+import { jwtVerify } from 'jose';
+import { extractUserId, getJwtSecretKey } from '../utils/user-extractor.util.js';
 
 const EXEMPT_SUSPENSION_PATH_SEGMENTS = [
   '/auth/login',
@@ -26,32 +27,40 @@ export class UserContextMiddleware implements NestMiddleware {
 
   async use(req: any, res: any, next: () => void) {
     const authHeader: string | undefined = req?.headers?.authorization;
+    req.authVerified = false;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.substring(7).trim();
       try {
-        const parts = token.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(
-            Buffer.from(parts[1], 'base64url').toString('utf8'),
-          );
-          const tokenUserId = payload.sub || payload.id;
-          const tokenSchoolId = payload.activeTenantId || payload.schoolId;
-          req.user = {
-            ...req.user,
-            id: tokenUserId || req.user?.id,
-            sub: tokenUserId || req.user?.sub,
-            email: payload.email || req.user?.email,
-            role: payload.role || req.user?.role || 'STUDENT',
-            schoolId: tokenSchoolId || req.user?.schoolId,
-            activeTenantId: tokenSchoolId || req.user?.activeTenantId,
-            membershipId: payload.membershipId || req.user?.membershipId,
-            mustChangePassword: !!payload.mustChangePassword,
-          };
-          if (tokenUserId) {
-            req.userId = String(tokenUserId).trim();
-          }
+        // SECURITY: cryptographically verify signature + expiry. A forged or expired token
+        // is treated as anonymous (never trusted for identity or role).
+        const { payload } = await jwtVerify(token, getJwtSecretKey(), {
+          algorithms: ['HS256'],
+        });
+        const anyPayload = payload as Record<string, any>;
+        if (anyPayload.type === 'refresh') {
+          throw new Error('Refresh tokens cannot be used as access tokens');
         }
-      } catch {}
+        const tokenUserId = anyPayload.sub || anyPayload.id;
+        const tokenSchoolId = anyPayload.activeTenantId || anyPayload.schoolId;
+        if (tokenUserId) {
+          req.authVerified = true;
+          req.user = {
+            id: tokenUserId,
+            sub: tokenUserId,
+            email: anyPayload.email,
+            role: anyPayload.role || 'STUDENT',
+            schoolId: tokenSchoolId,
+            activeTenantId: tokenSchoolId,
+            membershipId: anyPayload.membershipId,
+            mustChangePassword: !!anyPayload.mustChangePassword,
+          };
+          req.userId = String(tokenUserId).trim();
+        }
+      } catch {
+        req.authInvalid = true;
+        req.user = undefined;
+        req.userId = undefined;
+      }
     }
 
     const userId = extractUserId(req);

@@ -155,7 +155,7 @@ export class CourseRepService {
           where: { id: existing.id },
           data: assignmentData,
           include: {
-            student: { select: { id: true, fullName: true, email: true } },
+            student: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
             schoolClass: { select: { id: true, name: true, levelCode: true } },
             subject: { select: { id: true, name: true, courseCode: true } },
           },
@@ -169,7 +169,7 @@ export class CourseRepService {
             ...assignmentData,
           },
           include: {
-            student: { select: { id: true, fullName: true, email: true } },
+            student: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
             schoolClass: { select: { id: true, name: true, levelCode: true } },
             subject: { select: { id: true, name: true, courseCode: true } },
           },
@@ -246,7 +246,7 @@ export class CourseRepService {
   async listDelegates(actorId: string, classId?: string) {
     const actor = await this.resolveActorContext(actorId);
     const schoolId = actor.user.schoolId;
-    if (!schoolId) return { delegates: [], classes: [] };
+    if (!schoolId) return { assignments: [], students: [], delegates: [], classes: [] };
 
     const assignments = await this.prisma.courseRepAssignment.findMany({
       where: {
@@ -259,6 +259,7 @@ export class CourseRepService {
           select: {
             id: true,
             fullName: true,
+            avatarUrl: true,
             email: true,
             studentProfile: { select: { matricOrAdmissionNo: true, level: true } },
           },
@@ -282,14 +283,42 @@ export class CourseRepService {
             userId: true,
             matricOrAdmissionNo: true,
             isCourseRep: true,
-            user: { select: { id: true, fullName: true, email: true } },
+            user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
           },
         },
       },
       orderBy: { name: 'asc' },
     });
 
+    // Flat, de-duplicated list of eligible students (what the delegate picker renders),
+    // each tagged with the class they belong to so the app can filter by the chosen class.
+    const seen = new Set<string>();
+    const students = classes
+      .filter((c) => !classId || c.id === classId)
+      .flatMap((c) =>
+        c.studentProfiles
+          .filter((sp) => sp.user)
+          .map((sp) => ({
+            id: sp.user.id,
+            fullName: sp.user.fullName,
+            email: sp.user.email,
+            avatarUrl: sp.user.avatarUrl,
+            classId: c.id,
+            className: c.name,
+            studentProfile: {
+              matricOrAdmissionNo: sp.matricOrAdmissionNo,
+              isCourseRep: sp.isCourseRep,
+            },
+          })),
+      )
+      .filter((st) => (seen.has(`${st.id}:${st.classId}`) ? false : (seen.add(`${st.id}:${st.classId}`), true)))
+      .sort((a, b) => (a.fullName || '').localeCompare(b.fullName || ''));
+
     return {
+      // Shape consumed by the mobile app
+      assignments,
+      students,
+      // Kept for backwards compatibility with older clients
       delegates: assignments,
       classes,
     };
@@ -345,7 +374,7 @@ export class CourseRepService {
             classId: { in: targetBroadcastClassIds },
           },
           include: {
-            sender: { select: { id: true, fullName: true } },
+            sender: { select: { id: true, fullName: true, avatarUrl: true } },
             schoolClass: { select: { id: true, name: true } },
             subject: { select: { id: true, name: true, courseCode: true } },
           },
@@ -436,7 +465,7 @@ export class CourseRepService {
         urgency: dto.urgency || 'NORMAL',
       },
       include: {
-        sender: { select: { id: true, fullName: true } },
+        sender: { select: { id: true, fullName: true, avatarUrl: true } },
         schoolClass: { select: { id: true, name: true } },
         subject: { select: { id: true, name: true, courseCode: true } },
       },

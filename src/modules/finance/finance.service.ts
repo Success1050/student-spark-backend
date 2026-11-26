@@ -1766,7 +1766,7 @@ export class FinanceService {
     const student = await this.prisma.user.findUnique({
       where: { id: studentId },
       include: {
-        school: { select: { institutionType: true } },
+        school: { select: { institutionType: true, name: true, logoUrl: true } },
         schoolClass: true,
         studentProfile: {
           include: {
@@ -1821,6 +1821,9 @@ export class FinanceService {
       student: {
         id: student.id,
         fullName: student.fullName,
+        avatarUrl: student.avatarUrl ?? null,
+        schoolName: student.school?.name ?? null,
+        schoolLogoUrl: student.school?.logoUrl ?? null,
         matricOrAdmissionNo: matricNo,
         departmentName: student.studentProfile?.department?.name || 'General',
         facultyName: student.studentProfile?.department?.unit?.name || 'General',
@@ -2298,6 +2301,7 @@ export class FinanceService {
           select: {
             id: true,
             fullName: true,
+            avatarUrl: true,
             email: true,
             loginId: true,
             studentProfile: {
@@ -3233,7 +3237,7 @@ export class FinanceService {
               bankTellerNo: true,
               paidAt: true,
               createdAt: true,
-              recordedBy: { select: { id: true, fullName: true, role: true } },
+              recordedBy: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
             },
           },
         },

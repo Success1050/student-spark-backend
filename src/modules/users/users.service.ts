@@ -1,12 +1,30 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { StorageService } from '../storage/storage.service.js';
 
 /**
  * Replaces Supabase 'profiles' and 'subjects' (personal courses) and streak queries
  */
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
+
+  async uploadAvatar(
+    userId: string,
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+  ) {
+    const avatarUrl = await this.storage.uploadProfileImage(file, 'avatars', `user_${userId}`);
+    await this.prisma.user.update({ where: { id: userId }, data: { avatarUrl } });
+    return { avatarUrl, avatar_url: avatarUrl };
+  }
+
+  async removeAvatar(userId: string) {
+    await this.prisma.user.update({ where: { id: userId }, data: { avatarUrl: null } });
+    return { avatarUrl: null, avatar_url: null };
+  }
 
   async getProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -35,8 +53,17 @@ export class UsersService {
         (user.courseRepAssignments && user.courseRepAssignments.length > 0),
     );
 
+    // Never expose credential / secret material to clients.
+    const { passwordHash: _pw, ...safeUser } = user as typeof user & { passwordHash?: string | null };
+    const safeSchool = user.school
+      ? (({ masterSecretKey: _k, ...rest }: any) => rest)(user.school)
+      : null;
+
     return {
-      ...user,
+      ...safeUser,
+      school: safeSchool,
+      school_name: user.school?.name || null,
+      school_logo_url: user.school?.logoUrl || null,
       user_id: user.id,
       full_name: user.fullName || user.username || user.email.split('@')[0],
       username: user.username || user.fullName || user.email.split('@')[0],
@@ -65,8 +92,12 @@ export class UsersService {
         ...(typeof data.fullName === 'string' ? { fullName: data.fullName } : {}),
         ...(typeof data.full_name === 'string' ? { fullName: data.full_name } : {}),
         ...(typeof data.username === 'string' ? { username: data.username } : {}),
-        ...(typeof data.avatarUrl === 'string' ? { avatarUrl: data.avatarUrl } : {}),
-        ...(typeof data.avatar_url === 'string' ? { avatarUrl: data.avatar_url } : {}),
+        ...(typeof data.avatarUrl === 'string' && /^https:\/\//.test(data.avatarUrl)
+          ? { avatarUrl: data.avatarUrl }
+          : {}),
+        ...(typeof data.avatar_url === 'string' && /^https:\/\//.test(data.avatar_url)
+          ? { avatarUrl: data.avatar_url }
+          : {}),
         ...(typeof data.motivation === 'string' ? { motivation: data.motivation } : {}),
         ...(typeof data.notifyInApp === 'boolean' ? { notifyInApp: data.notifyInApp } : {}),
         ...(typeof data.notifyPush === 'boolean' ? { notifyPush: data.notifyPush } : {}),

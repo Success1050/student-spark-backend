@@ -543,10 +543,10 @@ export class SuperAdminSubscriptionsService {
         take: limit,
         orderBy: { createdAt: 'desc' },
         include: {
-          school: { select: { id: true, name: true, schoolCode: true, institutionType: true } },
+          school: { select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true } },
           previousTier: { select: { id: true, name: true, code: true } },
           newTier: { select: { id: true, name: true, code: true } },
-          performedBy: { select: { id: true, fullName: true, email: true } },
+          performedBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
     ]);
@@ -573,7 +573,8 @@ export class SuperAdminSubscriptionsService {
 
     return {
       success: true,
-      schools,
+      // Never ship institution master secret keys in list responses.
+      schools: schools.map(({ masterSecretKey: _msk, ...rest }) => rest),
     };
   }
 

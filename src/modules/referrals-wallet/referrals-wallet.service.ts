@@ -403,6 +403,7 @@ export class ReferralsWalletService {
             fullName: true,
             username: true,
             email: true,
+            avatarUrl: true,
             plan: true,
             createdAt: true,
           },
@@ -420,6 +421,7 @@ export class ReferralsWalletService {
         ref.referredUser.username ||
         'StudentSpark Scholar',
       emailMasked: this.maskEmail(ref.referredUser.email),
+      avatarUrl: ref.referredUser.avatarUrl || null,
       plan: ref.referredUser.plan,
       commissionEarnedKobo: ref.commissionEarnedKobo,
       hasRewarded: ref.hasRewarded,

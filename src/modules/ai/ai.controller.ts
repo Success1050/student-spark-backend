@@ -71,13 +71,19 @@ export class AiController {
   ) {
     if (!file?.path) throw new BadRequestException('No file uploaded');
     return this.noteSummarizer.enqueueNoteUpload({
-      userId: userId || body.userId || '',
+      userId: userId || '',
       title: body.title || file.originalname || 'Untitled note',
       localFilePath: file.path,
       mimeType: file.mimetype || body.mimeType,
       classId: body.classId,
       subjectId: body.subjectId,
     });
+  }
+
+  /** Upload rules for the signed-in user (subscription gates for textbooks / OCR). */
+  @Get('notes/upload-policy')
+  getNoteUploadPolicy(@UserId() userId: string) {
+    return this.noteSummarizer.getUploadPolicy(userId);
   }
 
   @Get('notes/:id/status')
@@ -96,7 +102,7 @@ export class AiController {
     @Body() dto: UploadNoteAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     const fileBuffer = Buffer.from(dto.file || '', 'base64');
     return this.noteSummarizer.uploadAndSummarizeNote({
       userId: finalUserId,
@@ -111,7 +117,7 @@ export class AiController {
     @Body() dto: GenerateStudyPlanAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     const parsedHours =
       typeof dto.hours === 'number'
         ? dto.hours
@@ -137,7 +143,7 @@ export class AiController {
     @Body() dto: GeneratePqFromNotesAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     return this.memoryMatchOrPqPredictorAi.generatePracticeQuestionsFromNotes(
       dto.noteIds,
       finalUserId,
@@ -149,7 +155,7 @@ export class AiController {
     @Body() dto: GenerateQuizFromNoteAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     return this.quizGeneratorAi.generateQuizFromNote(dto.noteId, finalUserId);
   }
 
@@ -158,7 +164,7 @@ export class AiController {
     @Body() dto: UploadPastQuestionAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     const fileBuffer = Buffer.from(dto.file || '', 'base64');
     return this.memoryMatchOrPqPredictorAi.uploadAndAnalyzePastQuestionPdf({
       userId: finalUserId,
@@ -172,7 +178,7 @@ export class AiController {
     @Body() dto: GenerateMotivationAiDto,
     @UserId() userId: string,
   ) {
-    const finalUserId = userId || dto.userId;
+    const finalUserId = userId;
     const motivation = await this.motivationAi.generateDailyMotivation(finalUserId);
     return { message: 'Motivation generated and saved successfully', motivation };
   }
@@ -184,7 +190,7 @@ export class AiController {
   ) {
     return this.aiTutor.chatWithTutor({
       ...dto,
-      userId: userId || dto.userId,
+      userId,
     });
   }
 
@@ -195,7 +201,7 @@ export class AiController {
   ) {
     return this.aiTutor.chatWithTutor({
       ...dto,
-      userId: userId || dto.userId,
+      userId,
     });
   }
 }

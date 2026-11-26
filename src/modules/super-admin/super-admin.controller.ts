@@ -115,6 +115,49 @@ export class SuperAdminController {
     });
   }
 
+  /**
+   * Generic image upload used by the onboarding form (school logo / admin photo) before the
+   * institution exists. Returns the hosted URL to send as logoUrl / adminAvatarUrl.
+   */
+  @Post('uploads/image')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  uploadOnboardingImage(
+    @UploadedFile() file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+    @Query('kind') kind?: string,
+  ) {
+    return this.institutions.uploadOnboardingImage(file, kind === 'logo' ? 'logo' : 'avatar');
+  }
+
+  @Post('institutions/:id/logo')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  uploadInstitutionLogo(
+    @Param('id') id: string,
+    @UserId() actorId: string,
+    @UploadedFile() file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+  ) {
+    return this.institutions.updateInstitutionLogo(id, actorId, file);
+  }
+
+  @Delete('institutions/:id/logo')
+  removeInstitutionLogo(@Param('id') id: string, @UserId() actorId: string) {
+    return this.institutions.updateInstitutionLogo(id, actorId, null);
+  }
+
+  @Post('users/:id/avatar')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  uploadUserAvatar(
+    @Param('id') id: string,
+    @UserId() actorId: string,
+    @UploadedFile() file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+  ) {
+    return this.institutions.updateUserAvatar(id, actorId, file);
+  }
+
+  @Delete('users/:id/avatar')
+  removeUserAvatar(@Param('id') id: string, @UserId() actorId: string) {
+    return this.institutions.updateUserAvatar(id, actorId, null);
+  }
+
   @Post('institutions/onboard')
   onboardInstitution(
     @UserId() actorId: string,

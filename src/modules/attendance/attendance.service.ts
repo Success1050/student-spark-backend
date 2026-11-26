@@ -17,6 +17,7 @@ type AttendanceScope = {
   mode: 'CLASS' | 'SUBJECT';
   schoolId: string;
   schoolName: string;
+  schoolLogoUrl?: string | null;
   institutionType: string;
   isTertiary: boolean;
   classId: string;
@@ -176,6 +177,7 @@ export class AttendanceService {
           select: {
             id: true,
             name: true,
+            logoUrl: true,
             institutionType: true,
             defaultMinAttendancePercent: true,
           },
@@ -254,6 +256,7 @@ export class AttendanceService {
       mode: 'SUBJECT',
       schoolId: subject.schoolId,
       schoolName: subject.school?.name || 'School',
+      schoolLogoUrl: subject.school?.logoUrl ?? null,
       institutionType: instType,
       isTertiary: this.isTertiaryInstitution(instType),
       classId: subject.classId,
@@ -284,6 +287,7 @@ export class AttendanceService {
           select: {
             id: true,
             name: true,
+            logoUrl: true,
             institutionType: true,
             defaultMinAttendancePercent: true,
           },
@@ -356,6 +360,7 @@ export class AttendanceService {
       mode: 'CLASS',
       schoolId: schoolClass.schoolId,
       schoolName: schoolClass.school?.name || 'School',
+      schoolLogoUrl: schoolClass.school?.logoUrl ?? null,
       institutionType: instType,
       isTertiary,
       classId: schoolClass.id,
@@ -778,6 +783,8 @@ export class AttendanceService {
         minAttendancePercent: configuredThresholdPercentage,
         institutionType: scope.institutionType,
         isTertiary: scope.isTertiary,
+        schoolName: scope.schoolName,
+        schoolLogoUrl: scope.schoolLogoUrl ?? null,
       },
       configuredThresholdPercentage,
       selectedDate: dayRange.isoDate,
@@ -1333,6 +1340,7 @@ export class AttendanceService {
             select: {
               id: true,
               name: true,
+              logoUrl: true,
               institutionType: true,
               defaultMinAttendancePercent: true,
             },
@@ -1354,6 +1362,7 @@ export class AttendanceService {
             select: {
               id: true,
               name: true,
+              logoUrl: true,
               institutionType: true,
               defaultMinAttendancePercent: true,
             },
@@ -1815,7 +1824,9 @@ export class AttendanceService {
       isParentReadOnly: isParentView,
       studentId,
       studentName: user?.fullName || null,
+      studentAvatarUrl: user?.avatarUrl ?? null,
       schoolName: school.name,
+      schoolLogoUrl: school.logoUrl ?? null,
       institutionType: school.institutionType,
       isTertiary,
       attendanceMode: isTertiary ? ('SUBJECT' as const) : ('CLASS' as const),
@@ -1884,6 +1895,7 @@ export class AttendanceService {
         sn: idx + 1,
         studentId: st.studentId,
         fullName: st.fullName,
+        avatarUrl: st.avatarUrl ?? null,
         matricOrAdmissionNo: st.matricOrAdmissionNo,
         status: rec?.status ?? ('ABSENT' as AttendanceStatus),
         checkedInAt: rec?.checkedInAt?.toISOString() ?? null,
@@ -1929,6 +1941,7 @@ export class AttendanceService {
         courseCode: scope.displayCode,
         className: scope.className,
         schoolName: scope.schoolName,
+        schoolLogoUrl: scope.schoolLogoUrl ?? null,
       },
       stats: {
         totalStudents: rows.length,
@@ -2125,6 +2138,7 @@ export class AttendanceService {
           id: true,
           fullName: true,
           email: true,
+          avatarUrl: true,
           loginId: true,
           studentCode: true,
           studentProfile: {
@@ -2209,6 +2223,7 @@ export class AttendanceService {
       student: {
         studentId: studentUser.id,
         fullName: studentUser.fullName || 'Student',
+        avatarUrl: studentUser.avatarUrl ?? null,
         matricOrAdmissionNo: studentNo,
         email: studentUser.email,
       },

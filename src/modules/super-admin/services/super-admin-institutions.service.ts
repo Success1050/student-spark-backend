@@ -13,6 +13,7 @@ import {
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
+import { StorageService } from '../../storage/storage.service.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { EmailNotificationProvider } from '../../notifications/providers/email-notification.provider.js';
@@ -80,6 +81,9 @@ export interface OnboardInstitutionDto {
   initialTermName?: string;
   adminFullName: string;
   adminEmail: string;
+  /** Optional hosted URLs from POST /super-admin/uploads/image */
+  logoUrl?: string;
+  adminAvatarUrl?: string;
   adminPassword?: string;
   includeFinanceOfficer?: boolean;
   financeFullName?: string;
@@ -95,7 +99,69 @@ export class SuperAdminInstitutionsService {
     private readonly auditLog: AuditLogService,
     private readonly emailProvider: EmailNotificationProvider,
     private readonly notifications: NotificationsService,
+    private readonly storage: StorageService,
   ) {}
+
+  private static readonly SAFE_IMAGE_URL = /^https:\/\/res\.cloudinary\.com\//i;
+
+  private cleanImageUrl(url?: string | null): string | null {
+    const trimmed = (url || '').trim();
+    return trimmed && SuperAdminInstitutionsService.SAFE_IMAGE_URL.test(trimmed) ? trimmed : null;
+  }
+
+  async uploadOnboardingImage(
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+    kind: 'logo' | 'avatar',
+  ) {
+    const url = await this.storage.uploadProfileImage(
+      file,
+      kind === 'logo' ? 'school-logos' : 'avatars',
+      `onboard_${kind}_${randomUUID().slice(0, 8)}`,
+    );
+    return { success: true, url };
+  }
+
+  async updateInstitutionLogo(
+    schoolId: string,
+    actorId: string,
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined | null,
+  ) {
+    const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { id: true } });
+    if (!school) throw new NotFoundException('Institution not found');
+    const logoUrl =
+      file === null
+        ? null
+        : await this.storage.uploadProfileImage(file, 'school-logos', `school_${schoolId}`);
+    await this.prisma.school.update({ where: { id: schoolId }, data: { logoUrl } });
+    void this.auditLog.record({
+      userId: actorId,
+      actorRole: 'SUPER_ADMIN',
+      action: logoUrl ? 'SUPERADMIN_UPDATE_SCHOOL_LOGO' : 'SUPERADMIN_REMOVE_SCHOOL_LOGO',
+      entityType: 'School',
+      entityId: schoolId,
+    });
+    return { success: true, logoUrl };
+  }
+
+  async updateUserAvatar(
+    userId: string,
+    actorId: string,
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined | null,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+    if (!user) throw new NotFoundException('User not found');
+    const avatarUrl =
+      file === null ? null : await this.storage.uploadProfileImage(file, 'avatars', `user_${userId}`);
+    await this.prisma.user.update({ where: { id: userId }, data: { avatarUrl } });
+    void this.auditLog.record({
+      userId: actorId,
+      actorRole: 'SUPER_ADMIN',
+      action: avatarUrl ? 'SUPERADMIN_UPDATE_USER_PHOTO' : 'SUPERADMIN_REMOVE_USER_PHOTO',
+      entityType: 'User',
+      entityId: userId,
+    });
+    return { success: true, avatarUrl };
+  }
 
   private generateReadableTempPassword(): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
@@ -481,6 +547,7 @@ export class SuperAdminInstitutionsService {
           contactPhone: dto.contactPhone?.trim() || null,
           primaryColor: dto.primaryColor || '#4F46E5',
           secondaryColor: dto.secondaryColor || '#0F172A',
+          logoUrl: this.cleanImageUrl(dto.logoUrl),
           tierId: tier?.id || null,
           enabledModules,
           customFreeModules: dto.customFreeModules || [],
@@ -526,6 +593,7 @@ export class SuperAdminInstitutionsService {
           username: adminFullName.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
           role: UserRole.SCHOOL_ADMIN,
           schoolId: school.id,
+          avatarUrl: this.cleanImageUrl(dto.adminAvatarUrl),
           loginId: adminLoginId,
           mustChangePassword: true,
           referralCode: `SPARK-ADM-${randomUUID().slice(0, 6).toUpperCase()}`,
@@ -917,6 +985,7 @@ export class SuperAdminInstitutionsService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               loginId: true,
               lastLoginAt: true,
               mustChangePassword: true,
@@ -939,6 +1008,9 @@ export class SuperAdminInstitutionsService {
         where: { schoolId },
         orderBy: { createdAt: 'desc' },
         take: 25,
+        include: {
+          user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
+        },
       }),
       this.prisma.studentSubjectGrade.groupBy({
         by: ['studentId'],
@@ -954,6 +1026,7 @@ export class SuperAdminInstitutionsService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               loginId: true,
               lastLoginAt: true,
               createdAt: true,
@@ -964,6 +1037,7 @@ export class SuperAdminInstitutionsService {
               id: true,
               fullName: true,
               email: true,
+              avatarUrl: true,
               studentProfile: {
                 select: {
                   matricOrAdmissionNo: true,
@@ -1001,6 +1075,7 @@ export class SuperAdminInstitutionsService {
         userId: sp.userId,
         fullName: sp.user.fullName || sp.user.email,
         email: sp.user.email,
+        avatarUrl: sp.user.avatarUrl ?? null,
         matricOrAdmissionNo: sp.matricOrAdmissionNo || sp.user.loginId || 'N/A',
         level: sp.level,
         cgpa: sp.cgpa,
@@ -1054,10 +1129,12 @@ export class SuperAdminInstitutionsService {
         parentId: l.parentId,
         parentName: l.parent.fullName || l.parent.email,
         parentEmail: l.parent.email,
+        parentAvatarUrl: l.parent.avatarUrl ?? null,
         parentLoginId: l.parent.loginId,
         relationship: l.relationship,
         studentId: l.studentId,
         studentName: l.student.fullName || l.student.email,
+        studentAvatarUrl: l.student.avatarUrl ?? null,
         matricOrAdmissionNo:
           l.student.studentProfile?.matricOrAdmissionNo || '—',
         classOrLevel:
@@ -1077,6 +1154,7 @@ export class SuperAdminInstitutionsService {
         loginId: m.loginId || m.user.loginId,
         fullName: m.user.fullName,
         email: m.user.email,
+        avatarUrl: m.user.avatarUrl ?? null,
         mustChangePassword: m.mustChangePassword || m.user.mustChangePassword,
         lastLoginAt: m.user.lastLoginAt,
         createdAt: m.createdAt,
@@ -1086,6 +1164,7 @@ export class SuperAdminInstitutionsService {
         userId: t.userId,
         fullName: t.user.fullName || t.user.email,
         email: t.user.email,
+        avatarUrl: t.user.avatarUrl ?? null,
         staffId: t.staffId || t.user.loginId || 'N/A',
         title: t.title,
         specialization: t.specialization,
@@ -1149,7 +1228,7 @@ export class SuperAdminInstitutionsService {
 
     const admins = await this.prisma.membership.findMany({
       where: { schoolId, role: UserRole.SCHOOL_ADMIN },
-      include: { user: { select: { id: true, email: true, fullName: true } } },
+      include: { user: { select: { id: true, email: true, fullName: true, avatarUrl: true } } },
     });
 
     for (const adm of admins) {
@@ -1351,6 +1430,7 @@ export class SuperAdminInstitutionsService {
               id: true,
               name: true,
               schoolCode: true,
+              logoUrl: true,
               institutionType: true,
               isActive: true,
             },
@@ -1381,6 +1461,7 @@ export class SuperAdminInstitutionsService {
                 select: {
                   id: true,
                   fullName: true,
+                  avatarUrl: true,
                 },
               },
             },
@@ -1439,7 +1520,7 @@ export class SuperAdminInstitutionsService {
         },
         memberships: {
           include: {
-            school: { select: { id: true, name: true, schoolCode: true, institutionType: true } },
+            school: { select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true } },
           },
         },
         studentProfile: {
@@ -1462,6 +1543,7 @@ export class SuperAdminInstitutionsService {
                 id: true,
                 fullName: true,
                 email: true,
+                avatarUrl: true,
                 studentProfile: {
                   select: {
                     matricOrAdmissionNo: true,
@@ -1473,13 +1555,13 @@ export class SuperAdminInstitutionsService {
                 },
               },
             },
-            school: { select: { id: true, name: true, schoolCode: true } },
+            school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
           },
         },
         childLinks: {
           include: {
             parent: {
-              select: { id: true, fullName: true, email: true, loginId: true },
+              select: { id: true, fullName: true, email: true, loginId: true, avatarUrl: true },
             },
           },
         },
@@ -1568,7 +1650,14 @@ export class SuperAdminInstitutionsService {
         ? await this.entitlements.getIndependentEntitlementSnapshot(userId)
         : null;
 
-    const { passwordHash: _pw, ...safeUser } = user;
+    const { passwordHash: _pw, ...safeUserBase } = user;
+    // Never leak the institution master secret key through the user dossier.
+    const safeUser = {
+      ...safeUserBase,
+      school: safeUserBase.school
+        ? (({ masterSecretKey: _msk, ...rest }) => rest)(safeUserBase.school)
+        : null,
+    };
 
     return {
       success: true,

@@ -45,14 +45,14 @@ export class PortalsService {
         role: true,
         schoolId: true,
         school: {
-          select: { id: true, name: true, institutionType: true, isActive: true },
+          select: { id: true, name: true, institutionType: true, isActive: true, logoUrl: true },
         },
         memberships: {
           orderBy: { isDefault: 'desc' },
           take: 1,
           include: {
             school: {
-              select: { id: true, name: true, institutionType: true, isActive: true },
+              select: { id: true, name: true, institutionType: true, isActive: true, logoUrl: true },
             },
           },
         },
@@ -74,6 +74,7 @@ export class PortalsService {
       role: effectiveRole,
       schoolId,
       schoolName: school?.name || null,
+      schoolLogoUrl: school?.logoUrl || null,
       institutionType: school?.institutionType || null,
       isTertiary,
       isIndependent: !schoolId && effectiveRole !== UserRole.SUPER_ADMIN,
@@ -267,8 +268,8 @@ export class PortalsService {
       where,
       orderBy: { createdAt: 'desc' },
       include: {
-        school: { select: { id: true, name: true, schoolCode: true } },
-        postedBy: { select: { id: true, fullName: true, role: true } },
+        school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+        postedBy: { select: { id: true, fullName: true, role: true, avatarUrl: true } },
       },
     });
 
@@ -276,6 +277,7 @@ export class PortalsService {
       success: true,
       isInstitutional: true,
       schoolName: ctx.schoolName,
+      schoolLogoUrl: ctx.schoolLogoUrl,
       data,
     };
   }

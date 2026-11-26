@@ -35,6 +35,7 @@ const ENTRY_USER_SELECT = {
       name: true,
       schoolCode: true,
       institutionType: true,
+      logoUrl: true,
     },
   },
 } as const;
@@ -244,6 +245,7 @@ export class TournamentsService {
             name: true,
             schoolCode: true,
             institutionType: true,
+            logoUrl: true,
           },
         },
         studentProfile: {
@@ -391,7 +393,7 @@ export class TournamentsService {
       this.prisma.academicTournament.findMany({
         orderBy: [{ createdAt: 'desc' }],
         include: {
-          hostSchool: { select: { id: true, name: true, schoolCode: true } },
+          hostSchool: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
           _count: { select: { entries: true, questions: true } },
         },
       }),
@@ -515,6 +517,7 @@ export class TournamentsService {
         role: user.role,
         schoolId: activeSchoolId,
         schoolName: user.school?.name || 'Independent Learner',
+        schoolLogoUrl: user.school?.logoUrl || null,
         institutionType: user.school?.institutionType || 'INDEPENDENT',
         departmentName: studentCtx.departmentName,
         levelOrClass: studentCtx.className || studentCtx.level,
@@ -542,6 +545,7 @@ export class TournamentsService {
       schoolId: e.schoolId,
       schoolName: e.school?.name || 'Independent Learner',
       schoolCode: e.school?.schoolCode || 'IND',
+      schoolLogoUrl: (e.school?.logoUrl as string | null | undefined) || null,
       verifiedDepartmentName: e.verifiedDepartmentName,
       verifiedLevelOrClass: e.verifiedLevelOrClass,
       verifiedMatricOrAdmissionNo: e.verifiedMatricOrAdmissionNo,
@@ -564,6 +568,7 @@ export class TournamentsService {
         schoolId: string | null;
         schoolName: string;
         schoolCode: string;
+        schoolLogoUrl: string | null;
         totalScore: number;
         totalCorrect: number;
         totalAnswered: number;
@@ -582,6 +587,7 @@ export class TournamentsService {
           schoolId: item.schoolId,
           schoolName: item.schoolId ? item.schoolName : 'Independent Scholars',
           schoolCode: item.schoolId ? item.schoolCode : 'IND',
+          schoolLogoUrl: item.schoolId ? item.schoolLogoUrl : null,
           totalScore: 0,
           totalCorrect: 0,
           totalAnswered: 0,
@@ -633,12 +639,12 @@ export class TournamentsService {
       this.prisma.academicTournament.findUnique({
         where: { id: tournamentId },
         include: {
-          hostSchool: { select: { id: true, name: true, schoolCode: true } },
+          hostSchool: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
           _count: { select: { questions: true } },
           entries: {
             include: {
               user: { select: ENTRY_USER_SELECT },
-              school: { select: { id: true, name: true, schoolCode: true } },
+              school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
             },
           },
           spectatorEvents: {
@@ -646,7 +652,7 @@ export class TournamentsService {
             take: 35,
             include: {
               user: { select: { id: true, fullName: true } },
-              school: { select: { id: true, name: true, schoolCode: true } },
+              school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
             },
           },
         },
@@ -697,7 +703,7 @@ export class TournamentsService {
     const explicitSchool = explicitSchoolId
       ? await this.prisma.school.findUnique({
           where: { id: explicitSchoolId },
-          select: { name: true, institutionType: true },
+          select: { name: true, institutionType: true, logoUrl: true },
         })
       : null;
 
@@ -751,6 +757,9 @@ export class TournamentsService {
       schoolQuota: {
         schoolId: activeSchoolId,
         schoolName: explicitSchool?.name || user.school?.name || 'Independent',
+        schoolLogoUrl: explicitSchool
+          ? explicitSchool.logoUrl || null
+          : user.school?.logoUrl || null,
         used: schoolQuotaUsed,
         max: tournament.maxParticipantsPerSchool,
       },
@@ -837,7 +846,7 @@ export class TournamentsService {
         },
       },
       include: {
-        hostSchool: { select: { id: true, name: true, schoolCode: true } },
+        hostSchool: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
       },
     });
 
@@ -907,7 +916,7 @@ export class TournamentsService {
       },
       include: {
         user: { select: { id: true, fullName: true } },
-        school: { select: { id: true, name: true, schoolCode: true } },
+        school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
       },
     });
 
@@ -1004,7 +1013,7 @@ export class TournamentsService {
       this.prisma.academicTournament.findUnique({ where: { id: tournamentId } }),
       this.prisma.school.findUnique({
         where: { id: schoolId },
-        select: { id: true, name: true, schoolCode: true, institutionType: true },
+        select: { id: true, name: true, schoolCode: true, institutionType: true, logoUrl: true },
       }),
       this.prisma.user.findMany({
         where: { schoolId, role: 'STUDENT' },
@@ -1102,6 +1111,7 @@ export class TournamentsService {
       schoolQuota: {
         schoolId,
         schoolName: school.name,
+        schoolLogoUrl: school.logoUrl || null,
         used: activeUsed,
         max: tournament.maxParticipantsPerSchool,
       },
@@ -1291,7 +1301,7 @@ export class TournamentsService {
         },
         include: {
           user: { select: { id: true, fullName: true } },
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
         },
       });
 
@@ -1501,7 +1511,7 @@ export class TournamentsService {
               },
               include: {
                 user: { select: { id: true, fullName: true } },
-                school: { select: { id: true, name: true, schoolCode: true } },
+                school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
               },
             })
           : null;
@@ -1740,7 +1750,7 @@ export class TournamentsService {
         },
         include: {
           user: { select: { id: true, fullName: true } },
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
         },
       });
     }
@@ -1838,7 +1848,7 @@ export class TournamentsService {
       },
       include: {
         user: { select: { id: true, fullName: true } },
-        school: { select: { id: true, name: true, schoolCode: true } },
+        school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
       },
     });
 
@@ -1886,7 +1896,7 @@ export class TournamentsService {
       },
       include: {
         user: { select: { id: true, fullName: true } },
-        school: { select: { id: true, name: true, schoolCode: true } },
+        school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
       },
     });
 

@@ -37,6 +37,7 @@ export class TeacherService {
           select: {
             id: true,
             name: true,
+            logoUrl: true,
             schoolCode: true,
             institutionType: true,
             terminologyConfig: true,
@@ -201,7 +202,22 @@ export class TeacherService {
         }),
       },
       include: {
-        school: true,
+        // Explicit select: never return the school's masterSecretKey to teachers.
+        school: {
+          select: {
+            id: true,
+            name: true,
+            slug: true,
+            schoolCode: true,
+            institutionType: true,
+            logoUrl: true,
+            primaryColor: true,
+            secondaryColor: true,
+            address: true,
+            contactEmail: true,
+            contactPhone: true,
+          },
+        },
         department: true,
       },
     });
@@ -573,7 +589,7 @@ export class TeacherService {
             formTeacherId: true,
             subjects: {
               include: {
-                teacher: { select: { id: true, fullName: true } },
+                teacher: { select: { id: true, fullName: true, avatarUrl: true } },
               },
               orderBy: { name: 'asc' },
             },
@@ -791,6 +807,7 @@ export class TeacherService {
         courseCode: subj.courseCode,
         creditUnits: subj.creditUnits,
         teacherName: subj.teacher?.fullName || null,
+        teacherAvatarUrl: subj.teacher?.avatarUrl || null,
         minAttendancePercent: subj.minAttendancePercent,
         attendancePercent: subjAttPct,
         graded: Boolean(gradeRow),
@@ -2195,7 +2212,7 @@ Return ONLY valid JSON:
         isClassNote: true,
       },
       include: {
-        user: { select: { fullName: true } },
+        user: { select: { fullName: true, avatarUrl: true } },
         subject: { select: { name: true, courseCode: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -2207,7 +2224,7 @@ Return ONLY valid JSON:
         isClassCbt: true,
       },
       include: {
-        user: { select: { fullName: true } },
+        user: { select: { fullName: true, avatarUrl: true } },
         subject: { select: { name: true, courseCode: true } },
         cbtSubmissions: {
           where: { studentId },
@@ -2231,6 +2248,7 @@ Return ONLY valid JSON:
         fileUrl: n.fileUrl,
         subjectName: n.subject?.name,
         teacherName: n.user.fullName,
+        teacherAvatarUrl: n.user.avatarUrl ?? null,
         createdAt: n.createdAt.toISOString(),
       })),
       classCbtQuizzes: classCbtQuizzes.map((q) => ({
@@ -2239,6 +2257,7 @@ Return ONLY valid JSON:
         courseCode: q.courseCode,
         subjectName: q.subject?.name,
         teacherName: q.user.fullName,
+        teacherAvatarUrl: q.user.avatarUrl ?? null,
         timeLimit: q.timeLimit,
         dueDate: q.dueDate ? q.dueDate.toISOString() : null,
         submission: q.cbtSubmissions[0] || null,

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -9,6 +10,7 @@ import * as bcrypt from 'bcryptjs';
 import { SignJWT } from 'jose';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
+import { StorageService } from '../storage/storage.service.js';
 
 export interface InstitutionTerminology {
   unitLabel: string;
@@ -66,7 +68,10 @@ const DEFAULT_TERMINOLOGY: Record<string, InstitutionTerminology> = {
 
 @Injectable()
 export class SchoolsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
 
   /**
    * Resolve school by code or slug for public login UI preview
@@ -170,6 +175,8 @@ export class SchoolsService {
     return {
       schoolId,
       schoolName: school.name,
+      schoolLogoUrl: school.logoUrl ?? null,
+      logoUrl: school.logoUrl ?? null,
       institutionType: school.institutionType,
       terminology: terminology.terminology,
       stats: {
@@ -273,7 +280,8 @@ export class SchoolsService {
           schoolClass: true,
           department: true,
           assignedTeachers: {
-            include: { user: true },
+            // Explicit select: never leak passwordHash / internal user fields.
+            include: { user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } } },
           },
         },
         orderBy: { name: 'asc' },
@@ -1025,7 +1033,7 @@ export class SchoolsService {
         include: {
           teacherProfile: {
             include: {
-              user: { select: { id: true, fullName: true, email: true } },
+              user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
             },
           },
         },
@@ -1306,6 +1314,7 @@ export class SchoolsService {
         title: h.teacherProfile.title || 'Teacher',
         staffId: h.teacherProfile.staffId || 'STAFF',
         email: h.teacherProfile.user?.email || '',
+        avatarUrl: h.teacherProfile.user?.avatarUrl || null,
         roleLabel: h.roleLabel || 'Assigned Teacher',
         subjectSummary: h.subjectSummary || null,
         assignedAt: h.assignedAt.toISOString(),
@@ -1380,11 +1389,18 @@ export class SchoolsService {
         minAttendancePercent: s.minAttendancePercent,
         assignedTeachers: [
           ...(s.teacher
-            ? [{ id: s.teacher.id, fullName: s.teacher.fullName || 'Teacher' }]
+            ? [
+                {
+                  id: s.teacher.id,
+                  fullName: s.teacher.fullName || 'Teacher',
+                  avatarUrl: s.teacher.avatarUrl || null,
+                },
+              ]
             : []),
           ...s.assignedTeachers.map((tp) => ({
             id: tp.id,
             fullName: tp.user?.fullName || 'Teacher',
+            avatarUrl: tp.user?.avatarUrl || null,
           })),
         ],
       })),
@@ -1492,6 +1508,7 @@ export class SchoolsService {
 
     const staff = staffRaw.map((member) => ({
       ...member,
+      avatarUrl: member.user?.avatarUrl ?? null,
       formClasses: formMap.get(member.userId) || [],
     }));
 
@@ -1596,6 +1613,7 @@ export class SchoolsService {
       success: true,
       staff: {
         ...profile,
+        avatarUrl: profile.user?.avatarUrl ?? null,
         membership,
         formClasses,
         metrics: {
@@ -2273,7 +2291,7 @@ export class SchoolsService {
           : undefined,
       },
       include: {
-        user: true,
+        user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } },
         assignedClasses: true,
         assignedSubjects: true,
       },
@@ -2358,7 +2376,10 @@ export class SchoolsService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
-      students,
+      students: students.map((sp) => ({
+        ...sp,
+        avatarUrl: sp.user?.avatarUrl ?? null,
+      })),
     };
   }
 
@@ -2494,7 +2515,7 @@ export class SchoolsService {
         guardianPhone: dto.guardianPhone?.trim() || null,
       },
       include: {
-        user: true,
+        user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } },
         department: true,
         schoolClass: true,
       },
@@ -2640,7 +2661,10 @@ export class SchoolsService {
 
     return {
       success: true,
-      studentProfile: updatedProfile,
+      studentProfile: {
+        ...updatedProfile,
+        avatarUrl: updatedProfile.user?.avatarUrl ?? null,
+      },
     };
   }
 
@@ -3228,6 +3252,57 @@ export class SchoolsService {
   // SCHOOL PROFILE SETTINGS
   // ============================================================================
 
+  // ---------------------------------------------------------------------------
+  // Profile images
+  // ---------------------------------------------------------------------------
+
+  async uploadSchoolLogo(
+    schoolId: string,
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+  ) {
+    const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { id: true } });
+    if (!school) throw new NotFoundException('School not found');
+    const logoUrl = await this.storage.uploadProfileImage(file, 'school-logos', `school_${schoolId}`);
+    await this.prisma.school.update({ where: { id: schoolId }, data: { logoUrl } });
+    return { success: true, logoUrl };
+  }
+
+  async removeSchoolLogo(schoolId: string) {
+    await this.prisma.school.update({ where: { id: schoolId }, data: { logoUrl: null } });
+    return { success: true, logoUrl: null };
+  }
+
+  /** Ensures the target user belongs to this school (primary school or a membership). */
+  private async assertSchoolMember(schoolId: string, memberUserId: string) {
+    const user = await this.prisma.user.findFirst({
+      where: {
+        id: memberUserId,
+        OR: [{ schoolId }, { memberships: { some: { schoolId } } }],
+      },
+      select: { id: true, role: true },
+    });
+    if (!user) throw new NotFoundException('This person is not a member of your school');
+    if (user.role === 'SUPER_ADMIN') throw new ForbiddenException('Not allowed');
+    return user;
+  }
+
+  async uploadMemberAvatar(
+    schoolId: string,
+    memberUserId: string,
+    file: { buffer?: Buffer; mimetype?: string; size?: number } | undefined,
+  ) {
+    await this.assertSchoolMember(schoolId, memberUserId);
+    const avatarUrl = await this.storage.uploadProfileImage(file, 'avatars', `user_${memberUserId}`);
+    await this.prisma.user.update({ where: { id: memberUserId }, data: { avatarUrl } });
+    return { success: true, userId: memberUserId, avatarUrl };
+  }
+
+  async removeMemberAvatar(schoolId: string, memberUserId: string) {
+    await this.assertSchoolMember(schoolId, memberUserId);
+    await this.prisma.user.update({ where: { id: memberUserId }, data: { avatarUrl: null } });
+    return { success: true, userId: memberUserId, avatarUrl: null };
+  }
+
   async updateSchoolSettings(
     schoolId: string,
     dto: {
@@ -3322,6 +3397,7 @@ export class SchoolsService {
         select: {
           id: true,
           name: true,
+          logoUrl: true,
           schoolCode: true,
           academicContinuityMode: true,
           strikeNoticeTitle: true,
@@ -3372,6 +3448,7 @@ export class SchoolsService {
           select: {
             id: true,
             name: true,
+            logoUrl: true,
             schoolCode: true,
             institutionType: true,
             primaryColor: true,
@@ -3583,11 +3660,13 @@ export class SchoolsService {
       email: result.user.email,
       fullName: result.user.fullName,
       full_name: result.user.fullName,
+      avatarUrl: result.user.avatarUrl ?? null,
       username: result.user.username,
       role: 'STUDENT',
       schoolId: campaign.schoolId,
       school_id: campaign.schoolId,
       schoolName: campaign.school.name,
+      schoolLogoUrl: campaign.school.logoUrl ?? null,
       schoolCode: campaign.school.schoolCode,
       institutionType: campaign.school.institutionType,
       academicContinuityMode: campaign.school.academicContinuityMode || 'ACTIVE',
@@ -3628,6 +3707,7 @@ export class SchoolsService {
       select: {
         id: true,
         name: true,
+        logoUrl: true,
         institutionType: true,
         academicContinuityMode: true,
         strikeNoticeTitle: true,

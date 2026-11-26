@@ -73,6 +73,7 @@ export class SuperAdminSettingsService {
       'minimumWithdrawalKobo',
       'paystackConvenienceFeeKobo',
       'aiResearchIntervalHours',
+      'largeNotePageThreshold',
     ];
     for (const f of numFields) {
       if (dto[f] !== undefined && !Number.isNaN(Number(dto[f]))) {
@@ -113,6 +114,8 @@ export class SuperAdminSettingsService {
       'requireSuperAdminOtp',
       'enforceInstitutionSubscriptions',
       'enforceIndependentSubscriptions',
+      'requireSubscriptionForLargeNotes',
+      'requireSubscriptionForOcr',
     ];
     for (const f of boolFields) {
       if (dto[f] !== undefined) {
@@ -125,6 +128,14 @@ export class SuperAdminSettingsService {
     }
     if (dto.aiBookSourcesJson !== undefined) {
       updateData.aiBookSourcesJson = dto.aiBookSourcesJson;
+    }
+
+    if (updateData.largeNotePageThreshold !== undefined) {
+      const n = Math.round(Number(updateData.largeNotePageThreshold));
+      if (!Number.isFinite(n) || n < 1 || n > 5000) {
+        throw new BadRequestException('largeNotePageThreshold must be between 1 and 5000 pages');
+      }
+      updateData.largeNotePageThreshold = n;
     }
 
     const saved = await this.prisma.platformConfig.upsert({
@@ -167,6 +178,7 @@ export class SuperAdminSettingsService {
         email: true,
         fullName: true,
         username: true,
+        avatarUrl: true,
         isSuperAdminActive: true,
         superAdminPermissionTier: true,
         invitedBySuperAdminId: true,

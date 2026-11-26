@@ -233,7 +233,8 @@ export class SuperAdminAnalyticsService {
         orderBy: { createdAt: 'desc' },
         take: 15,
         include: {
-          school: { select: { id: true, name: true, schoolCode: true } },
+          school: { select: { id: true, name: true, schoolCode: true, logoUrl: true } },
+          user: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
       }),
       this.prisma.platformConfig.findUnique({
@@ -463,6 +464,7 @@ export class SuperAdminAnalyticsService {
         id: u.id,
         fullName: u.fullName || u.email.split('@')[0],
         email: u.email,
+        avatarUrl: u.avatarUrl ?? null,
         plan: u.plan,
         xpPoints: u.xpPoints || 0,
         streak: u.streak || 0,
@@ -576,6 +578,7 @@ export class SuperAdminAnalyticsService {
         id: s.id,
         name: s.name,
         schoolCode: s.schoolCode,
+        logoUrl: s.logoUrl ?? null,
         institutionType: s.institutionType,
         tierName: s.tier?.name || 'Free Starter',
         isActive: s.isActive && s.subscriptionStatus !== 'SUSPENDED',
@@ -744,6 +747,7 @@ export class SuperAdminAnalyticsService {
         id: true,
         name: true,
         schoolCode: true,
+        logoUrl: true,
         institutionType: true,
       },
     });
@@ -1000,6 +1004,7 @@ export class SuperAdminAnalyticsService {
       id: string;
       name: string;
       schoolCode: string;
+      logoUrl?: string | null;
       institutionType: InstitutionType;
       _count: { users: number };
     }>,
@@ -1038,6 +1043,7 @@ export class SuperAdminAnalyticsService {
         id: s.id,
         name: s.name,
         schoolCode: s.schoolCode,
+        logoUrl: s.logoUrl ?? null,
         institutionType: s.institutionType,
         isTertiary: this.isTertiaryType(s.institutionType),
         totalUsers: s._count.users,

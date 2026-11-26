@@ -502,6 +502,56 @@ export class SchoolsController {
   // SETTINGS
   // ============================================================================
 
+  // ============================================================================
+  // PROFILE IMAGES: school logo + member (student / staff / admin) photos
+  // ============================================================================
+
+  /** Upload / replace the school logo (multipart field "file"; JPEG/PNG/WEBP <= 5 MB). */
+  @Post(':schoolId/logo')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('UPDATE_SCHOOL_LOGO', 'School')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  uploadSchoolLogo(
+    @Param('schoolId') schoolId: string,
+    @UploadedFile() file?: { buffer?: Buffer; mimetype?: string; size?: number },
+  ) {
+    return this.schoolsService.uploadSchoolLogo(schoolId, file);
+  }
+
+  @Delete(':schoolId/logo')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('REMOVE_SCHOOL_LOGO', 'School')
+  removeSchoolLogo(@Param('schoolId') schoolId: string) {
+    return this.schoolsService.removeSchoolLogo(schoolId);
+  }
+
+  /** Upload / replace the photo of a student, teacher/lecturer or admin of this school. */
+  @Post(':schoolId/members/:userId/avatar')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('UPDATE_MEMBER_PHOTO', 'User')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  uploadMemberAvatar(
+    @Param('schoolId') schoolId: string,
+    @Param('userId') memberUserId: string,
+    @UploadedFile() file?: { buffer?: Buffer; mimetype?: string; size?: number },
+  ) {
+    return this.schoolsService.uploadMemberAvatar(schoolId, memberUserId, file);
+  }
+
+  @Delete(':schoolId/members/:userId/avatar')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('REMOVE_MEMBER_PHOTO', 'User')
+  removeMemberAvatar(
+    @Param('schoolId') schoolId: string,
+    @Param('userId') memberUserId: string,
+  ) {
+    return this.schoolsService.removeMemberAvatar(schoolId, memberUserId);
+  }
+
   @Patch(':schoolId/settings')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)

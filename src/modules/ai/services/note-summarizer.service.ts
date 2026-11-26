@@ -64,6 +64,11 @@ export const NOTE_UPLOAD_TMP_DIR = path.join(os.tmpdir(), 'studentspark-note-upl
 
 class NoteCancelledError extends Error {}
 
+/** Thrown when a premium-only document (very large / needs OCR) is uploaded on a free plan. */
+class SubscriptionRequiredError extends Error {
+  readonly code = 'SUBSCRIPTION_REQUIRED';
+}
+
 /**
  * Background note / textbook summarization pipeline.
  *
@@ -230,6 +235,7 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
         processingStatus: 'QUEUED',
         processingStage: 'queued',
         processingError: null,
+        processingErrorCode: null,
         usageRecordId,
       },
     });
@@ -245,6 +251,7 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
     processingStage: string | null;
     processingProgress: number;
     processingError: string | null;
+    processingErrorCode?: string | null;
     pageCount: number | null;
     pagesProcessed: number;
     chunksTotal: number;
@@ -263,6 +270,7 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       stageLabel: STAGE_LABELS[stage] || stage,
       progress: note.processingProgress,
       error: note.processingError,
+      errorCode: note.processingErrorCode ?? null,
       pageCount: note.pageCount,
       pagesProcessed: note.pagesProcessed,
       chunksTotal: note.chunksTotal,
@@ -398,6 +406,7 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
 
     let pages: string[];
     if (isImage) {
+      await this.assertPremiumAllowed(userId, 'ocr', 1);
       const text = await this.withRetry(() =>
         this.openAiService.extractTextFromImageBatch([buffer.toString('base64')]),
       );
@@ -456,6 +465,8 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       );
     }
 
+    await this.assertPremiumAllowed(userId, 'large', numPages);
+
     const needsOcr: number[] = [];
     pages.forEach((p, i) => {
       if (!this.pdfParserService.isPageTextUsable(p)) needsOcr.push(i + 1);
@@ -472,6 +483,8 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
     // empty pages are probably blank/figure pages and not worth OCR calls.
     const worthOcr = needsOcr.length > 0 && (needsOcr.length >= numPages * 0.1 || textPages === 0);
     if (!worthOcr) return pages;
+
+    await this.assertPremiumAllowed(userId, 'ocr', numPages);
 
     await this.update(noteId, userId, { processingStage: 'ocr' }, true);
     this.logger.log(`Note ${noteId}: OCR for ${needsOcr.length}/${numPages} page(s)`);
@@ -771,6 +784,54 @@ Return ONLY valid JSON:
   // Helpers
   // ---------------------------------------------------------------------------
 
+  /**
+   * Enforces the super-admin "subscription required" rules for full textbooks and scanned
+   * documents that need OCR. Free-plan users get a clear upgrade message instead.
+   */
+  private async assertPremiumAllowed(userId: string, kind: 'large' | 'ocr', pageCount: number) {
+    const policy = await this.getUploadPolicyConfig();
+    const gated =
+      kind === 'ocr'
+        ? policy.requireSubscriptionForOcr
+        : policy.requireSubscriptionForLargeNotes && pageCount > policy.largeNotePageThreshold;
+    if (!gated) return;
+    if (await this.usageTracking.hasPaidAccess(userId)) return;
+
+    throw new SubscriptionRequiredError(
+      kind === 'ocr'
+        ? 'Scanned documents and photos need OCR, which is available on paid plans. Subscribe to summarize this file.'
+        : `This document has ${pageCount} pages. Summarizing documents over ${policy.largeNotePageThreshold} pages (like full textbooks) is available on paid plans. Subscribe to continue.`,
+    );
+  }
+
+  private async getUploadPolicyConfig() {
+    const cfg = await this.prisma.platformConfig.findUnique({
+      where: { key: 'GLOBAL' },
+      select: {
+        requireSubscriptionForLargeNotes: true,
+        largeNotePageThreshold: true,
+        requireSubscriptionForOcr: true,
+      },
+    });
+    return {
+      requireSubscriptionForLargeNotes: Boolean(cfg?.requireSubscriptionForLargeNotes),
+      largeNotePageThreshold: cfg?.largeNotePageThreshold ?? 60,
+      requireSubscriptionForOcr: Boolean(cfg?.requireSubscriptionForOcr),
+    };
+  }
+
+  /** What the app should know before an upload (shown as hints / upgrade prompts). */
+  async getUploadPolicy(userId: string) {
+    const policy = await this.getUploadPolicyConfig();
+    const isSubscribed = userId ? await this.usageTracking.hasPaidAccess(userId) : false;
+    return {
+      ...policy,
+      isSubscribed,
+      maxUploadMb: Math.round(NOTE_MAX_UPLOAD_BYTES / (1024 * 1024)),
+      maxPages: MAX_PAGES,
+    };
+  }
+
   private async failNote(
     noteId: string,
     userId: string,
@@ -780,10 +841,18 @@ Return ONLY valid JSON:
   ) {
     const err = error as any;
     this.logger.error(`Note ${noteId} summarization failed: ${err?.message || err}`, err?.stack);
+    const isSubscriptionGate = err instanceof SubscriptionRequiredError;
     const userMessage =
-      err instanceof BadRequestException
-        ? String((err.getResponse() as any)?.message || err.message)
-        : 'Something went wrong while summarizing. Your progress was saved — tap Retry to continue.';
+      isSubscriptionGate
+        ? err.message
+        : err instanceof BadRequestException
+          ? String((err.getResponse() as any)?.message || err.message)
+          : 'Something went wrong while summarizing. Your progress was saved — tap Retry to continue.';
+    const errorCode = isSubscriptionGate
+      ? 'SUBSCRIPTION_REQUIRED'
+      : err instanceof BadRequestException
+        ? 'INVALID_DOCUMENT'
+        : 'PROCESSING_ERROR';
 
     // Refund the daily upload credit so a failed job doesn't cost the student.
     if (usageRecordId) await this.usageTracking.rollbackUsage(usageRecordId);
@@ -795,6 +864,7 @@ Return ONLY valid JSON:
           processingStatus: 'FAILED',
           processingStage: 'failed',
           processingError: userMessage,
+          processingErrorCode: errorCode,
           usageRecordId: null,
           processingFinishedAt: new Date(),
         },
@@ -805,7 +875,7 @@ Return ONLY valid JSON:
 
     void this.notifications.dispatchNotification({
       userId,
-      title: `⚠️ Summary failed: ${title}`,
+      title: isSubscriptionGate ? `🔒 Subscription required: ${title}` : `⚠️ Summary failed: ${title}`,
       body: userMessage,
       category: 'STUDY',
       deepLink: `/notesQuizes`,
@@ -862,7 +932,7 @@ Return ONLY valid JSON:
       try {
         return await fn();
       } catch (err: any) {
-        if (err instanceof NoteCancelledError) throw err;
+        if (err instanceof NoteCancelledError || err instanceof SubscriptionRequiredError) throw err;
         lastErr = err;
         const status = err?.status || err?.response?.status;
         if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) throw err;

@@ -1,97 +1,48 @@
-function decodeBearerPayload(req: any): {
-  userId?: string;
-  role?: string;
-} | null {
-  const authHeader: string | undefined = req?.headers?.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const token = authHeader.substring(7).trim();
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const payload = JSON.parse(
-      Buffer.from(parts[1], 'base64url').toString('utf8'),
-    );
-    const id = payload?.sub || payload?.id;
-    return {
-      userId: id ? String(id).trim() : undefined,
-      role: payload?.role ? String(payload.role).trim() : undefined,
-    };
-  } catch {
-    return null;
-  }
+/** Shared HS256 secret used to sign/verify access tokens (same as AuthService / SuperAdminGuard). */
+export function getJwtSecretKey(): Uint8Array {
+  const secret =
+    process.env.JWT_SECRET ||
+    process.env.JWT_ACCESS_SECRET ||
+    'studentspark-default-secret-key';
+  return new TextEncoder().encode(secret);
 }
 
 /**
  * Global User ID Extraction Utility
- * Enforces verified JWT identity first for all non-SuperAdmin accounts so query/body/header
- * userId parameters cannot impersonate another user.
+ *
+ * SECURITY: identity comes ONLY from a token that UserContextMiddleware has cryptographically
+ * verified (req.authVerified). Anonymous requests can no longer claim an identity through
+ * x-user-id headers, ?userId= query params or body.userId. Only an authenticated SUPER_ADMIN
+ * may act on behalf of another user via those explicit parameters.
  */
 export function extractUserId(req: any, explicit?: string): string {
-  const jwtInfo = decodeBearerPayload(req);
+  if (req?.authVerified !== true) {
+    return '';
+  }
+
   const authenticatedUserId =
     (req?.user?.id && String(req.user.id).trim()) ||
     (req?.user?.sub && String(req.user.sub).trim()) ||
-    jwtInfo?.userId ||
     '';
-  const authenticatedRole = String(
-    req?.user?.role || jwtInfo?.role || '',
-  ).toUpperCase();
+  if (!authenticatedUserId) return '';
 
-  // Only SUPER_ADMIN is allowed to override userId via explicit query/body/header
-  if (authenticatedUserId && authenticatedRole !== 'SUPER_ADMIN') {
+  const authenticatedRole = String(req?.user?.role || '').toUpperCase();
+  if (authenticatedRole !== 'SUPER_ADMIN') {
     return authenticatedUserId;
   }
 
-  if (
-    explicit &&
-    String(explicit).trim() &&
-    explicit !== 'undefined' &&
-    explicit !== 'null'
-  ) {
-    return String(explicit).trim();
+  const candidates = [
+    explicit,
+    req?.headers?.['x-user-id'],
+    req?.query?.userId,
+    req?.query?.user_id,
+    req?.body?.userId,
+    req?.body?.user_id,
+  ];
+  for (const c of candidates) {
+    if (c && String(c).trim() && c !== 'undefined' && c !== 'null') {
+      return String(c).trim();
+    }
   }
-
-  if (
-    req?.userId &&
-    String(req.userId).trim() &&
-    req.userId !== 'undefined' &&
-    req.userId !== 'null'
-  ) {
-    return String(req.userId).trim();
-  }
-
-  if (authenticatedUserId) {
-    return authenticatedUserId;
-  }
-
-  const headerUserId = req?.headers?.['x-user-id'];
-  if (
-    headerUserId &&
-    headerUserId !== 'undefined' &&
-    headerUserId !== 'null'
-  ) {
-    return String(headerUserId).trim();
-  }
-
-  const queryUserId = req?.query?.userId || req?.query?.user_id;
-  if (
-    queryUserId &&
-    queryUserId !== 'undefined' &&
-    queryUserId !== 'null'
-  ) {
-    return String(queryUserId).trim();
-  }
-
-  const bodyUserId = req?.body?.userId || req?.body?.user_id;
-  if (
-    bodyUserId &&
-    bodyUserId !== 'undefined' &&
-    bodyUserId !== 'null'
-  ) {
-    return String(bodyUserId).trim();
-  }
-
-  return '';
+  return authenticatedUserId;
 }
