@@ -17,6 +17,7 @@
     "seed": "ts-node scripts/seed-demo-users.ts",
     "seed:superadmin": "ts-node --transpile-only scripts/seed-superadmin.ts",
     "cleanup:demo": "ts-node --transpile-only scripts/cleanup-demo-data.ts",
+    "report:emails": "ts-node --transpile-only scripts/report-undeliverable-emails.ts",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",

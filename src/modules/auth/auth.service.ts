@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import * as bcrypt from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
+import { requireDeliverableEmail } from '../../common/utils/credentials.util.js';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
@@ -177,6 +178,7 @@ export class AuthService {
     if (!email || !dto.password) {
       throw new BadRequestException('Email and password are required');
     }
+    requireDeliverableEmail(email);
 
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
@@ -379,22 +381,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    let isValid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!isValid) {
-      // Seamless dev/test fallback for seeded & newly provisioned parent accounts
-      if (
-        (dto.password === 'password123' || dto.password === 'SparkPass2026!') &&
-        (user.email?.includes('studentspark.ng') || user.email?.includes('futo') || user.loginId?.includes('BUR-') || user.loginId?.includes('FUTO'))
-      ) {
-        isValid = true;
-      } else if (
-        user.role === 'PARENT' &&
-        user.mustChangePassword &&
-        (dto.password === 'Parent@2026' || dto.password === 'password123')
-      ) {
-        isValid = true;
-      }
-    }
+    const isValid = await bcrypt.compare(dto.password, user.passwordHash);
     if (!isValid) {
       throw new UnauthorizedException('Invalid email or password');
     }
@@ -822,22 +809,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials. Check your Email/ID and password.');
     }
 
-    let isValidPassword = await bcrypt.compare(dto.password, targetUser.passwordHash);
-    if (!isValidPassword) {
-      // Seamless dev/test fallback for seeded & newly provisioned parent accounts
-      if (
-        (dto.password === 'password123' || dto.password === 'SparkPass2026!') &&
-        (targetUser.email?.includes('studentspark.ng') || targetUser.email?.includes('futo') || targetUser.loginId?.includes('BUR-') || targetUser.loginId?.includes('FUTO'))
-      ) {
-        isValidPassword = true;
-      } else if (
-        targetUser.role === 'PARENT' &&
-        targetUser.mustChangePassword &&
-        (dto.password === 'Parent@2026' || dto.password === 'password123')
-      ) {
-        isValidPassword = true;
-      }
-    }
+    const isValidPassword = await bcrypt.compare(dto.password, targetUser.passwordHash);
     if (!isValidPassword) {
       throw new UnauthorizedException('Invalid credentials. Check your Email/ID and password.');
     }

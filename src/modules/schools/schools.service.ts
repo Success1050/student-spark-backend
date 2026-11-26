@@ -11,6 +11,7 @@ import { SignJWT } from 'jose';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
+import { generateInitialPassword, requireDeliverableEmail } from '../../common/utils/credentials.util.js';
 
 export interface InstitutionTerminology {
   unitLabel: string;
@@ -1660,7 +1661,7 @@ export class SchoolsService {
       userUpdateData.fullName = dto.fullName.trim();
     }
     if (dto.email !== undefined && dto.email.trim()) {
-      const cleanEmail = dto.email.trim().toLowerCase();
+      const cleanEmail = requireDeliverableEmail(dto.email, 'Staff email');
       if (cleanEmail !== profile.user.email.toLowerCase()) {
         const existingEmail = await this.prisma.user.findUnique({
           where: { email: cleanEmail },
@@ -1908,15 +1909,22 @@ export class SchoolsService {
       cleanStaffId = await this.generateUniqueMemberId(school, rolePrefix);
     }
 
-    const safeSlug = (school.slug || 'school').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const cleanId = cleanStaffId.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const staffEmail =
-      dto.email?.trim()?.toLowerCase() || `${cleanId}@${safeSlug}.studentspark.ng`;
+    // Sign-in codes are emailed, so every account needs a real, deliverable inbox (e.g. Gmail).
+    const staffEmail = requireDeliverableEmail(dto.email, 'Staff email');
 
-    const commonPassword = 'SparkPass2026!';
+    const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
     let user = await this.prisma.user.findUnique({ where: { email: staffEmail } });
+    if (user) {
+      // Never let a school silently take over an account that belongs elsewhere.
+      if (user.role === 'SUPER_ADMIN' || (user.schoolId && user.schoolId !== schoolId)) {
+        throw new BadRequestException(
+          `The email "${staffEmail}" is already used by another account. Please use a different email.`,
+        );
+      }
+    }
+    const isExistingAccount = Boolean(user);
     if (!user) {
       user = await this.prisma.user.create({
         data: {
@@ -2086,7 +2094,7 @@ export class SchoolsService {
         staffId: cleanStaffId,
         loginId: cleanStaffId,
         email: staffEmail,
-        initialPassword: commonPassword,
+        initialPassword: isExistingAccount ? 'Use your existing StudentSpark password' : commonPassword,
         schoolName: school.name,
         schoolCode: school.schoolCode,
         generatedAt: new Date().toISOString(),
@@ -2428,10 +2436,8 @@ export class SchoolsService {
       cleanMatric = await this.generateUniqueMemberId(school, 'STU');
     }
 
-    const safeSlug = (school.slug || 'school').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const cleanId = cleanMatric.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const studentEmail =
-      dto.email?.trim()?.toLowerCase() || `${cleanId}@${safeSlug}.studentspark.ng`;
+    // Sign-in codes are emailed, so every account needs a real, deliverable inbox (e.g. Gmail).
+    const studentEmail = requireDeliverableEmail(dto.email, 'Student email');
 
     const selectedClass = dto.classId
       ? await this.prisma.schoolClass.findFirst({
@@ -2452,10 +2458,19 @@ export class SchoolsService {
         : dto.level?.trim() || (isTertiary ? '100L' : selectedClass?.name || 'General');
     const resolvedDepartmentId = dto.departmentId || selectedClass?.departmentId || null;
 
-    const commonPassword = 'SparkPass2026!';
+    const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
     let user = await this.prisma.user.findUnique({ where: { email: studentEmail } });
+    if (user) {
+      // Never let a school silently take over an account that belongs elsewhere.
+      if (user.role === 'SUPER_ADMIN' || (user.schoolId && user.schoolId !== schoolId)) {
+        throw new BadRequestException(
+          `The email "${studentEmail}" is already used by another account. Please use a different email.`,
+        );
+      }
+    }
+    const isExistingAccount = Boolean(user);
     if (!user) {
       user = await this.prisma.user.create({
         data: {
@@ -2529,7 +2544,7 @@ export class SchoolsService {
         matricOrAdmissionNo: cleanMatric,
         loginId: cleanMatric,
         email: studentEmail,
-        initialPassword: commonPassword,
+        initialPassword: isExistingAccount ? 'Use your existing StudentSpark password' : commonPassword,
         level: resolvedLevel,
         schoolName: school.name,
         schoolCode: school.schoolCode,
@@ -2610,6 +2625,17 @@ export class SchoolsService {
       }
     }
 
+    // Sign-in codes are emailed: only accept a real, deliverable address, and keep it unique.
+    const validatedEmail = dto.email?.trim()
+      ? requireDeliverableEmail(dto.email, 'Student email')
+      : undefined;
+    if (validatedEmail && validatedEmail !== profile.user.email.toLowerCase()) {
+      const clash = await this.prisma.user.findUnique({ where: { email: validatedEmail }, select: { id: true } });
+      if (clash && clash.id !== profile.userId) {
+        throw new BadRequestException(`Email "${validatedEmail}" is already in use by another account.`);
+      }
+    }
+
     const [updatedProfile] = await Promise.all([
       this.prisma.studentProfile.update({
         where: { id: studentProfileId },
@@ -2652,7 +2678,7 @@ export class SchoolsService {
         where: { id: profile.userId },
         data: {
           ...(dto.fullName?.trim() ? { fullName: dto.fullName.trim() } : {}),
-          ...(dto.email?.trim() ? { email: dto.email.trim().toLowerCase() } : {}),
+          ...(validatedEmail ? { email: validatedEmail } : {}),
           ...(cleanMatric ? { loginId: cleanMatric } : {}),
           classId: resolvedClassId || null,
         },
@@ -3507,6 +3533,7 @@ export class SchoolsService {
     if (dto.password.length < 6) {
       throw new BadRequestException('Password must be at least 6 characters.');
     }
+    requireDeliverableEmail(email);
 
     const campaign = await this.prisma.sugOnboardingCampaign.findUnique({
       where: { shortCode: cleanCode },

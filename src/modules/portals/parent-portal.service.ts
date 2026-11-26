@@ -12,6 +12,7 @@ import {
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
+import { generateInitialPassword, isDeliverableEmail, requireDeliverableEmail } from '../../common/utils/credentials.util.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AuditLogService } from '../audit-log/audit-log.service.js';
 import { FinanceService } from '../finance/finance.service.js';
@@ -29,7 +30,7 @@ export class ParentPortalService {
   ) {}
 
   private generateTempPassword(): string {
-    return 'Parent@2026';
+    return generateInitialPassword('Par');
   }
 
   private generateParentLoginId(): string {
@@ -701,15 +702,28 @@ export class ParentPortalService {
       );
     }
 
-    const email = dto.parentEmail?.trim().toLowerCase();
     const fullName = dto.parentFullName?.trim();
-    if (!email || !fullName || !Array.isArray(dto.studentIds) || dto.studentIds.length === 0) {
+    if (!fullName || !Array.isArray(dto.studentIds) || dto.studentIds.length === 0) {
       throw new BadRequestException(
         'Parent full name, email, and at least one student are required.',
       );
     }
+    // Parents sign in with an emailed code, so a real inbox (e.g. Gmail) is mandatory.
+    const email = requireDeliverableEmail(dto.parentEmail, 'Parent email');
 
     let parentUser = await this.prisma.user.findUnique({ where: { email } });
+    if (parentUser?.role === UserRole.SUPER_ADMIN) {
+      throw new BadRequestException(
+        `The email "${email}" is already used by another account. Please use a different email.`,
+      );
+    }
+    // SECURITY: a school may only (re)set the password of a PARENT account that belongs to it.
+    // Any other existing account (a teacher, another school's user...) is linked as-is and keeps
+    // its own password — otherwise an admin could take over someone else's account by email.
+    const canManagePassword =
+      !parentUser ||
+      (parentUser.role === UserRole.PARENT &&
+        (!parentUser.schoolId || parentUser.schoolId === caller.schoolId));
     const desiredPassword = dto.password?.trim() || this.generateTempPassword();
     let temporaryPassword: string | null = desiredPassword;
     const loginId = parentUser?.loginId || this.generateParentLoginId();
@@ -730,10 +744,8 @@ export class ParentPortalService {
         },
       });
     } else if (
-      dto.password?.trim() ||
-      dto.resetExistingPassword ||
-      parentUser.mustChangePassword ||
-      parentUser.role === UserRole.PARENT
+      canManagePassword &&
+      (dto.password?.trim() || dto.resetExistingPassword || parentUser.mustChangePassword)
     ) {
       const passwordHash = await bcrypt.hash(desiredPassword, 10);
       parentUser = await this.prisma.user.update({
@@ -889,8 +901,9 @@ export class ParentPortalService {
       );
     }
 
-    const chosenDefaultPassword =
-      dto?.defaultPassword?.trim() || this.generateTempPassword();
+    // An explicit default chosen by the admin is honoured; otherwise every parent gets their
+    // own random first-login password.
+    const explicitDefaultPassword = dto?.defaultPassword?.trim() || null;
 
     const profiles = await this.prisma.studentProfile.findMany({
       where: {
@@ -917,6 +930,7 @@ export class ParentPortalService {
       }
     >();
 
+    const skippedNoEmail: string[] = [];
     for (const sp of profiles) {
       const cleanEmail = sp.guardianEmail?.trim().toLowerCase();
       const cleanPhone = sp.guardianPhone?.replace(/\D/g, '');
@@ -925,9 +939,13 @@ export class ParentPortalService {
         (cleanPhone && cleanPhone.length >= 7 ? `phone:${cleanPhone}` : null);
       if (!key) continue;
 
-      const fallbackEmail =
-        cleanEmail ||
-        `guardian.${cleanPhone}@${(caller.schoolCode || 'school').toLowerCase()}.studentspark.ng`;
+      // Parents sign in with an emailed code: guardians without a real email are skipped
+      // (reported back so the school can add their email).
+      if (!cleanEmail || !isDeliverableEmail(cleanEmail)) {
+        skippedNoEmail.push(sp.guardianName?.trim() || `Guardian of ${sp.user.fullName || 'student'}`);
+        continue;
+      }
+      const fallbackEmail = cleanEmail;
 
       const existing = groups.get(key);
       if (existing) {
@@ -956,20 +974,21 @@ export class ParentPortalService {
     }> = [];
 
     for (const grp of groups.values()) {
+      const parentPassword = explicitDefaultPassword || this.generateTempPassword();
       const res = await this.provisionOrLinkParent(actorId, {
         parentFullName: grp.guardianName,
         parentEmail: grp.guardianEmail,
         parentPhone: grp.guardianPhone || undefined,
         relationship: grp.relationship,
         studentIds: grp.studentIds,
-        password: chosenDefaultPassword,
+        password: parentPassword,
         resetExistingPassword: true,
       });
       provisionedCredentials.push({
         parentName: grp.guardianName,
         email: grp.guardianEmail,
         loginId: res.parent.loginId,
-        temporaryPassword: res.parent.temporaryPassword || chosenDefaultPassword,
+        temporaryPassword: res.parent.temporaryPassword || null,
         schoolCode: caller.schoolCode,
         childrenCount: res.linksCount,
       });
@@ -978,12 +997,16 @@ export class ParentPortalService {
     return {
       success: true,
       provisionedCount: provisionedCredentials.length,
-      defaultPasswordUsed: chosenDefaultPassword,
+      defaultPasswordUsed: explicitDefaultPassword,
       credentials: provisionedCredentials,
+      skippedWithoutEmail: skippedNoEmail,
       message:
-        provisionedCredentials.length > 0
-          ? `Provisioned & linked ${provisionedCredentials.length} parent/guardian account(s) with password "${chosenDefaultPassword}".`
-          : 'No student profiles with guardian email or phone found.',
+        (provisionedCredentials.length > 0
+          ? `Provisioned & linked ${provisionedCredentials.length} parent/guardian account(s). Each has their own first-login password (see credentials).`
+          : 'No guardians with a valid email address were found.') +
+        (skippedNoEmail.length
+          ? ` Skipped ${skippedNoEmail.length} guardian(s) without a real email address — add their email (e.g. Gmail) to the student record, then run this again.`
+          : ''),
     };
   }
 
@@ -1008,6 +1031,19 @@ export class ParentPortalService {
     });
     if (!parentUser) {
       throw new NotFoundException('Parent account not found.');
+    }
+    // SECURITY: only parent accounts that belong to the caller's school can be reset here.
+    if (caller.role !== UserRole.SUPER_ADMIN) {
+      const belongsHere =
+        parentUser.role === UserRole.PARENT &&
+        (parentUser.schoolId === caller.schoolId ||
+          (await this.prisma.membership.findFirst({
+            where: { userId: parentUser.id, schoolId: caller.schoolId, role: UserRole.PARENT },
+            select: { id: true },
+          })) !== null);
+      if (!belongsHere) {
+        throw new NotFoundException('Parent account not found.');
+      }
     }
 
     const newTempPassword = dto?.password?.trim() || this.generateTempPassword();

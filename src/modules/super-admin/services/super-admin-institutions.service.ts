@@ -14,6 +14,7 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
 import { StorageService } from '../../storage/storage.service.js';
+import { generateInitialPassword, requireDeliverableEmail } from '../../../common/utils/credentials.util.js';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { EmailNotificationProvider } from '../../notifications/providers/email-notification.provider.js';
@@ -164,12 +165,8 @@ export class SuperAdminInstitutionsService {
   }
 
   private generateReadableTempPassword(): string {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-    let suffix = '';
-    for (let i = 0; i < 6; i++) {
-      suffix += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return `Spk!${suffix}`;
+    // Cryptographically random (was Math.random), unique per account.
+    return generateInitialPassword();
   }
 
   private buildSchoolSlug(name: string): string {
@@ -411,6 +408,8 @@ export class SuperAdminInstitutionsService {
         'Institution name, primary Admin full name, and Admin email are required',
       );
     }
+    // Admins sign in with an emailed code, so the address must be a real inbox (e.g. Gmail).
+    requireDeliverableEmail(adminEmail, 'School admin email');
 
     const institutionType = dto.institutionType || InstitutionType.SECONDARY;
     const isTertiary =
@@ -431,6 +430,7 @@ export class SuperAdminInstitutionsService {
       : undefined;
 
     if (dto.includeFinanceOfficer) {
+      if (financeEmail) requireDeliverableEmail(financeEmail, 'Bursar email');
       if (!financeEmail || !dto.financeFullName?.trim()) {
         throw new BadRequestException(
           'Finance officer full name and email are required when adding a bursar account',

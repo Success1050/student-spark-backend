@@ -174,7 +174,7 @@ export class SuperAdminAuthService {
     });
 
     console.log(
-      `[SUPERADMIN OTP] Verification code for ${user.email} is: ${code} (Ticket: ${tempTicket})`,
+      `[SUPERADMIN OTP] Verification code issued for ${this.maskEmail(user.email)}`,
     );
 
     const html = this.emailProvider.buildBrandedEmailHtml({
