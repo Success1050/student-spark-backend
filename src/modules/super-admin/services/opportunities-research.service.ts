@@ -38,6 +38,61 @@ interface ScrapedRawCandidate {
   sourceUrlHash: string;
 }
 
+const ALL_CATEGORIES: OpportunityCategory[] = [
+  OpportunityCategory.SCHOLARSHIP,
+  OpportunityCategory.NEWS,
+  OpportunityCategory.JOB_VACANCY,
+  OpportunityCategory.ACADEMIC_EVENT,
+  OpportunityCategory.GRANT_HACKATHON,
+];
+
+/** Strong signals that an item is about education / students / academic careers. */
+const EDUCATION_SIGNALS =
+  /\b(scholarships?|bursar(y|ies)|fellowships?|grants?|admissions?|jamb|utme|post-?utme|waec|neco|nabteb|gce|ssce|bece|universit(y|ies)|polytechnics?|colleges? of education|colleges?|schools?|students?|pupils?|teachers?|lecturers?|academics?|asuu|asup|ssanu|nut|tetfund|nelfund|student loans?|exams?|examinations?|education(al)?|curriculum|graduates?|undergraduates?|postgraduates?|masters|msc|phd|doctoral|internships?|interns?|nysc|corps members?|hackathons?|bootcamps?|research(ers)?|e-?learning|edtech|ubec|nuc|nbte|ncce|matriculation|convocation|semesters?|tuition|school fees|scholars?|trainees?|graduate trainee|entry[- ]level|stem|vice[- ]chancellor|provost|rector|campus|faculty|syllabus|literacy|classrooms?)\b/i;
+
+/** Topics that are not student-relevant on their own (politics, crime, etc.). */
+const OFF_TOPIC_SIGNALS =
+  /\b(iswap|boko haram|terror(ists?|ism)?|insurgen(ts|cy)|military|troops|army|drones?|airstrikes?|gunmen|bandits?|kidnap(ped|pers|ping)?|killed|murder(ed)?|shot dead|robbery|police arrest|inec|election|campaigns?|apc|pdp|lp|ndc|senators?|governorship|tinubu|atiku|obi|football|premier league|afcon|nollywood|celebrity|music video|bbnaija|crude oil|naira falls|stock market|highway|sanitation|ambassador|letter of credence)\b/i;
+
+const CATEGORY_HINTS: Array<{ category: OpportunityCategory; pattern: RegExp }> = [
+  { category: OpportunityCategory.GRANT_HACKATHON, pattern: /\b(hackathons?|grants?|innovation challenge|competition|prize|pitch|accelerator|startup fund)\b/i },
+  { category: OpportunityCategory.ACADEMIC_EVENT, pattern: /\b(conferences?|summit|webinars?|workshops?|seminars?|symposium|fair|expo|convocation|matriculation|open day|bootcamp)\b/i },
+  { category: OpportunityCategory.JOB_VACANCY, pattern: /\b(jobs?|vacanc(y|ies)|hiring|recruitment|internships?|graduate trainee|entry[- ]level|careers?)\b/i },
+  { category: OpportunityCategory.SCHOLARSHIP, pattern: /\b(scholarships?|fellowships?|bursar(y|ies)|fully funded|study abroad)\b/i },
+];
+
+/**
+ * Verified, working feeds for every category (checked Nov 2026). Added once to the platform's
+ * source list (sources are then managed by the super admin in Platform Settings).
+ */
+const RECOMMENDED_SOURCES_VERSION = 2;
+const RECOMMENDED_SOURCES: ResearchSourceConfig[] = [
+  { id: 'src-vanguard-edu', name: 'Vanguard — Education', category: 'NEWS', type: 'RSS', url: 'https://www.vanguardngr.com/category/education/feed/', domain: 'vanguardngr.com', enabled: true },
+  { id: 'src-dailytrust-edu', name: 'Daily Trust — Education', category: 'NEWS', type: 'RSS', url: 'https://dailytrust.com/topics/education/feed/', domain: 'dailytrust.com', enabled: true },
+  { id: 'src-ofa-scholarships', name: 'Opportunities For Africans — Scholarships', category: 'SCHOLARSHIP', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/scholarships/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-ofa-fellowships', name: 'Opportunities For Africans — Fellowships', category: 'SCHOLARSHIP', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/fellowships/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-opdesk-fellowships', name: 'Opportunity Desk — Fellowships', category: 'SCHOLARSHIP', type: 'RSS', url: 'https://opportunitydesk.org/category/fellowships/feed/', domain: 'opportunitydesk.org', enabled: true },
+  { id: 'src-ofa-jobs', name: 'Opportunities For Africans — Jobs', category: 'JOB_VACANCY', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/jobs/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-ofa-internships', name: 'Opportunities For Africans — Internships', category: 'JOB_VACANCY', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/internships/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-opdesk-internships', name: 'Opportunity Desk — Internships', category: 'JOB_VACANCY', type: 'RSS', url: 'https://opportunitydesk.org/category/internships/feed/', domain: 'opportunitydesk.org', enabled: true },
+  { id: 'src-hotnigerianjobs', name: 'HotNigerianJobs', category: 'JOB_VACANCY', type: 'RSS', url: 'https://www.hotnigerianjobs.com/feed/', domain: 'hotnigerianjobs.com', enabled: true },
+  { id: 'src-opdesk-grants', name: 'Opportunity Desk — Grants', category: 'GRANT_HACKATHON', type: 'RSS', url: 'https://opportunitydesk.org/category/grants/feed/', domain: 'opportunitydesk.org', enabled: true },
+  { id: 'src-ofa-grants', name: 'Opportunities For Africans — Grants', category: 'GRANT_HACKATHON', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/grants/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-ofa-competitions', name: 'Opportunities For Africans — Competitions', category: 'GRANT_HACKATHON', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/competition/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+  { id: 'src-ofa-conferences', name: 'Opportunities For Africans — Conferences', category: 'ACADEMIC_EVENT', type: 'RSS', url: 'https://www.opportunitiesforafricans.com/category/conference/feed/', domain: 'opportunitiesforafricans.com', enabled: true },
+];
+/** Sources that are dead (404/410/403) or not education-specific; disabled once during upgrade. */
+const RETIRED_SOURCE_IDS = new Set([
+  'src-myjobmag-ng',
+  'src-remoteok',
+  'src-devpost-hackathons',
+  'src-premiumtimes-edu',
+]);
+
+/** An open call students can act on (vs. a news report about it). */
+const OPEN_CALL_SIGNALS =
+  /\b(apply|application(s)? (is |are )?open|call for|deadline|register|registration|now open|nominations?|sign up|enrol(l)?)\b/i;
+
 @Injectable()
 export class OpportunitiesResearchService {
   private readonly logger = new Logger(OpportunitiesResearchService.name);
@@ -378,6 +433,105 @@ export class OpportunitiesResearchService {
     await Promise.all(workers);
   }
 
+  /**
+   * Fallback relevance check (used before AI, and as the only gate if AI is unavailable):
+   * must look education-related, and off-topic stories need a strong education signal.
+   */
+  private isEducationRelevant(c: ScrapedRawCandidate): boolean {
+    const titleHay = c.title;
+    // Menu / navigation links scraped from HTML pages ("Job Vacancies", "Job Search Advice")
+    // aren't listings: a real headline has at least 4 words.
+    if (titleHay.trim().split(/\s+/).length < 4) return false;
+    const titleEdu = EDUCATION_SIGNALS.test(titleHay);
+    // Politics / crime / security / sport headlines only pass if the HEADLINE is about education.
+    if (OFF_TOPIC_SIGNALS.test(titleHay) && !titleEdu) return false;
+    // News feeds mix in general stories: the headline itself must be about education.
+    if (c.category === OpportunityCategory.NEWS) return titleEdu;
+    // Specialist sources (scholarships, jobs, grants, events) are on-topic by nature; still
+    // require an education/opportunity signal somewhere in the text.
+    return titleEdu || EDUCATION_SIGNALS.test(`${c.title} ${c.snippet}`) || CATEGORY_HINTS.some((h) => h.pattern.test(titleHay));
+  }
+
+  /**
+   * Drops stale items: news older than 45 days, opportunities older than 180 days, and any
+   * listing whose headline only mentions past years (e.g. "Conference 2015").
+   */
+  private isFresh(c: ScrapedRawCandidate): boolean {
+    const now = Date.now();
+    const maxAgeDays = c.category === OpportunityCategory.NEWS ? 45 : 180;
+    if (c.publishedAt) {
+      const published = new Date(c.publishedAt).getTime();
+      if (!Number.isNaN(published) && now - published > maxAgeDays * 86_400_000) return false;
+    }
+    const years = (c.title.match(/\b20\d{2}\b/g) || []).map(Number);
+    if (years.length > 0) {
+      const currentYear = new Date().getFullYear();
+      // Keep if any year mentioned is this year or later (e.g. "2026/2027" intakes).
+      if (!years.some((y) => y >= currentYear)) return false;
+    }
+    return true;
+  }
+
+  /** Best-guess category from the text, so a news feed can still yield a scholarship / event. */
+  private guessCategory(c: ScrapedRawCandidate): OpportunityCategory {
+    const hay = `${c.title} ${c.snippet}`;
+    const isOpenCall = OPEN_CALL_SIGNALS.test(hay);
+    const hint = CATEGORY_HINTS.find((h) => h.pattern.test(c.title));
+
+    // Specialist feeds (scholarship / job / grant / event sites) list open opportunities:
+    // keep their category unless the headline clearly belongs to another opportunity type.
+    if (c.category !== OpportunityCategory.NEWS) {
+      if (hint && hint.category !== c.category) {
+        return hint.category;
+      }
+      return c.category;
+    }
+
+    // News feeds: only promote to an opportunity when it's an actual open call
+    // (e.g. "applications open"); reports like "winners announced" stay news.
+    if (hint && (hint.category === OpportunityCategory.ACADEMIC_EVENT || isOpenCall)) {
+      return hint.category;
+    }
+    return OpportunityCategory.NEWS;
+  }
+
+  /**
+   * One-time upgrade of the stored source list: adds the verified recommended feeds that are
+   * missing and disables dead / non-education sources. Runs again only if the version bumps,
+   * so sources the admin removes or disables later stay that way.
+   */
+  private async ensureRecommendedSources(
+    configId: string | undefined,
+    current: ResearchSourceConfig[],
+  ): Promise<ResearchSourceConfig[]> {
+    const alreadyUpgraded = current.some(
+      (src: any) => Number(src?.recommendedVersion || 0) >= RECOMMENDED_SOURCES_VERSION,
+    );
+    if (alreadyUpgraded || !configId) return current;
+
+    const existingIds = new Set(current.map((src) => src.id));
+    const upgraded: ResearchSourceConfig[] = current.map((src) =>
+      RETIRED_SOURCE_IDS.has(src.id) ? { ...src, enabled: false } : src,
+    );
+    for (const rec of RECOMMENDED_SOURCES) {
+      if (!existingIds.has(rec.id)) {
+        upgraded.push({ ...rec, recommendedVersion: RECOMMENDED_SOURCES_VERSION } as any);
+      }
+    }
+    // Mark the upgrade as done even if every recommended source already existed.
+    if (!upgraded.some((src: any) => src?.recommendedVersion)) {
+      (upgraded[0] as any).recommendedVersion = RECOMMENDED_SOURCES_VERSION;
+    }
+    await this.prisma.platformConfig.update({
+      where: { id: configId },
+      data: { aiResearchSourcesJson: upgraded as unknown as object },
+    });
+    this.logger.log(
+      `[OpportunitiesResearch] Upgraded research sources (v${RECOMMENDED_SOURCES_VERSION}): +${upgraded.length - current.length} feeds, retired ${current.filter((src) => RETIRED_SOURCE_IDS.has(src.id) && src.enabled).length}`,
+    );
+    return upgraded;
+  }
+
   private toOpportunityCategory(cat?: string): OpportunityCategory {
     const normalized = String(cat || '').toUpperCase();
     if (normalized === 'NEWS') return OpportunityCategory.NEWS;
@@ -540,26 +694,20 @@ export class OpportunitiesResearchService {
       where: { key: 'GLOBAL' },
     });
 
-    const allSources = Array.isArray(config?.aiResearchSourcesJson)
+    const storedSources = Array.isArray(config?.aiResearchSourcesJson)
       ? (config.aiResearchSourcesJson as unknown as ResearchSourceConfig[])
       : [];
+    const allSources = await this.ensureRecommendedSources(config?.id, storedSources);
 
     const requestedCategories =
       params.categories && params.categories.length > 0
         ? params.categories.map((c) => this.toOpportunityCategory(c))
-        : [
-            OpportunityCategory.SCHOLARSHIP,
-            OpportunityCategory.NEWS,
-            OpportunityCategory.JOB_VACANCY,
-            OpportunityCategory.ACADEMIC_EVENT,
-            OpportunityCategory.GRANT_HACKATHON,
-          ];
+        : ALL_CATEGORIES;
 
-    const selectedSources = allSources.filter(
-      (s) =>
-        s.enabled &&
-        requestedCategories.includes(this.toOpportunityCategory(s.category)),
-    );
+    // Any enabled source can yield any category (e.g. an education-news feed announcing a
+    // scholarship), so scan all enabled sources and keep only items that END UP in a requested
+    // category after classification.
+    const selectedSources = allSources.filter((s) => s.enabled);
 
     const runtimeAi = await this.openAi.getRuntimeAiConfig('RESEARCH');
     const run = await this.prisma.aiResearchRun.create({
@@ -582,11 +730,17 @@ export class OpportunitiesResearchService {
     for (const src of selectedSources) {
       sourcesScanned += 1;
       try {
+        // Fetch deeper than the final per-source cap: many feed items are filtered out as
+        // off-topic, and we still want up to `maxPerSource` good ones from each source.
+        const scanDepth = Math.min(30, maxPerSource * 4);
         const items =
           src.type === 'HTML'
-            ? await this.scrapeHtmlSource(src, maxPerSource)
-            : await this.scrapeRssSource(src, maxPerSource);
-        scrapedCandidates.push(...items);
+            ? await this.scrapeHtmlSource(src, scanDepth)
+            : await this.scrapeRssSource(src, scanDepth);
+        const relevant = items
+          .filter((item) => this.isEducationRelevant(item) && this.isFresh(item))
+          .map((item) => ({ ...item, category: this.guessCategory(item) }));
+        scrapedCandidates.push(...relevant.slice(0, maxPerSource * 2));
       } catch (err: any) {
         const msg = `${src.name}: ${err?.message || String(err)}`;
         this.logger.warn(`[OpportunitiesResearch] Source skipped — ${msg}`);
@@ -605,9 +759,9 @@ export class OpportunitiesResearchService {
           const hay = `${c.title} ${c.snippet} ${c.sourceName}`.toLowerCase();
           return tokens.some((tok) => hay.includes(tok));
         });
-        if (matched.length > 0) {
-          filtered = matched;
-        }
+        // Honour the admin's focus topic strictly (previously fell back to ALL items when
+        // nothing matched, which surfaced unrelated stories).
+        filtered = matched;
       }
     }
 
@@ -633,7 +787,18 @@ export class OpportunitiesResearchService {
     const duplicatesSkipped = uniqueByHash.size - freshCandidates.length;
 
     let itemsQueued = 0;
-    const batchToVerify = freshCandidates.slice(0, 18);
+    // Pre-filter by the categories the admin asked for (AI may still re-classify below).
+    // Share the verification batch fairly between categories so busy news feeds don't crowd
+    // out jobs, events and grants.
+    const perCategoryCap = Math.max(4, Math.ceil(24 / requestedCategories.length));
+    const perCategoryCount = new Map<OpportunityCategory, number>();
+    const batchToVerify = freshCandidates.filter((c) => {
+      if (!requestedCategories.includes(c.category)) return false;
+      const used = perCategoryCount.get(c.category) || 0;
+      if (used >= perCategoryCap) return false;
+      perCategoryCount.set(c.category, used + 1);
+      return true;
+    });
 
     if (batchToVerify.length > 0) {
       const imageEnrichPromise = this.enrichCandidatesWithImages(
@@ -644,6 +809,7 @@ export class OpportunitiesResearchService {
       let aiResults: Array<{
         index: number;
         keep: boolean;
+        category?: string;
         title?: string;
         summary?: string;
         fullContent?: string;
@@ -673,16 +839,26 @@ export class OpportunitiesResearchService {
         const rawAi = await this.openAi.chatCompletion({
           taskType: 'RESEARCH',
           temperature: 0.2,
-          systemPrompt: `You are StudentSpark's Education Research & Verification AI.
-Evaluate the scraped items from verified scholarship, education news, job, and academic event sources.
-Reject clickbait, spam, or obviously expired listings by setting "keep": false.
-For legitimate items relevant to Nigerian/African university, polytechnic, or secondary school students/educators, enrich them cleanly.
+          systemPrompt: `You are StudentSpark's Education Research & Verification AI. StudentSpark is an education app for Nigerian/African secondary-school, polytechnic and university students, teachers and lecturers.
+
+STRICT RELEVANCE — set "keep": false for anything that is NOT directly about education or student/graduate opportunities. Reject: politics, elections, crime/security (gunmen, kidnapping), infrastructure, diplomacy, sports, entertainment, celebrity, general business/economy — even if it comes from an "education" feed. Also reject clickbait, spam, and expired listings.
+KEEP only: scholarships/fellowships/bursaries; admissions, JAMB/WAEC/NECO and exam news; school, university and education-policy news (ASUU strikes, TETFund, NELFUND student loans, fees, curriculum); internships, graduate-trainee and entry-level jobs; academic conferences/workshops/webinars; grants, hackathons and student competitions.
+
+CATEGORY — classify each kept item into exactly one:
+- "SCHOLARSHIP": an OPEN scholarship/fellowship students can apply for now.
+- "JOB_VACANCY": an open job/internship/graduate-trainee role people can apply for.
+- "GRANT_HACKATHON": an open grant, hackathon or competition people can apply/register for.
+- "ACADEMIC_EVENT": a conference, workshop, webinar or academic event people can attend/register for.
+- "NEWS": education news/reports (including news ABOUT scholarships, results, winners or policies that is not itself an open call).
+Allowed categories for this run: ${requestedCategories.join(', ')}. If an item's correct category is not allowed, set "keep": false.
+
 Return ONLY valid JSON:
 {
   "items": [
     {
       "index": 0,
       "keep": true,
+      "category": "NEWS",
       "title": "Clean concise title",
       "summary": "2-3 sentence engaging summary for students",
       "fullContent": "Structured plain-text breakdown of the opportunity/article",
@@ -722,10 +898,17 @@ Return ONLY valid JSON:
         if (typeof r?.index === 'number') aiMap.set(r.index, r);
       }
 
+      const aiAvailable = aiResults.length > 0;
       for (let i = 0; i < batchToVerify.length; i++) {
         const cand = batchToVerify[i];
         const ai = aiMap.get(i);
         if (ai && ai.keep === false) continue;
+        // AI responded but skipped this item: treat as not verified.
+        if (aiAvailable && !ai) continue;
+
+        const aiCategory = ai?.category ? this.toOpportunityCategory(String(ai.category)) : null;
+        const finalCategory = aiCategory || cand.category;
+        if (!requestedCategories.includes(finalCategory)) continue;
 
         const validScope: OpportunityTargetScope =
           ai?.targetScope === 'TERTIARY_ONLY'
@@ -743,7 +926,7 @@ Return ONLY valid JSON:
         try {
           await this.prisma.curatedOpportunity.create({
             data: {
-              category: cand.category,
+              category: finalCategory,
               status: OpportunityStatus.PENDING_REVIEW,
               title: decodeHtmlEntities(String(ai?.title || cand.title)).slice(0, 240).trim(),
               summary: decodeHtmlEntities(String(ai?.summary || cand.snippet.slice(0, 400))).trim(),
@@ -763,13 +946,14 @@ Return ONLY valid JSON:
               deadlineAt: parseOptionalDate(ai?.deadlineIso),
               eventStartAt: parseOptionalDate(ai?.eventStartIso),
               isAiResearched: true,
-              aiConfidenceScore: Math.min(
-                100,
-                Math.max(0, Number(ai?.aiConfidenceScore) || 72),
-              ),
+              aiConfidenceScore: ai
+                ? Math.min(100, Math.max(0, Number(ai?.aiConfidenceScore) || 70))
+                : 40,
               aiVerificationNotes: decodeHtmlEntities(
                 ai?.aiVerificationNotes ||
-                `Curated from verified source (${cand.sourceDomain}). Pending editorial review.`,
+                (aiAvailable
+                  ? `Curated from verified source (${cand.sourceDomain}). Pending editorial review.`
+                  : `AI verification unavailable — passed keyword education filter only (${cand.sourceDomain}). Review carefully.`),
               ).trim(),
               targetScope: validScope,
             },

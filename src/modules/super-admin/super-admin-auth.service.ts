@@ -173,9 +173,14 @@ export class SuperAdminAuthService {
       },
     });
 
-    console.log(
-      `[SUPERADMIN OTP] Verification code issued for ${this.maskEmail(user.email)}`,
-    );
+    if (process.env.NODE_ENV === 'development') {
+      // Local development only: lets you sign in without checking the inbox.
+      console.log(`[SUPERADMIN OTP][DEV] Code for ${user.email}: ${code}`);
+    } else {
+      console.log(
+        `[SUPERADMIN OTP] Verification code issued for ${this.maskEmail(user.email)}`,
+      );
+    }
 
     const html = this.emailProvider.buildBrandedEmailHtml({
       recipientName: user.fullName || 'SuperAdmin Operator',

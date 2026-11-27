@@ -324,7 +324,12 @@ export class AuthService {
       },
     });
 
-    console.log(`[AUTH OTP] Verification code issued for ${this.maskEmail(user.email)}`);
+    if (process.env.NODE_ENV === 'development') {
+      // Local development only: lets you sign in without checking the inbox.
+      console.log(`[AUTH OTP][DEV] Code for ${user.email}: ${code}`);
+    } else {
+      console.log(`[AUTH OTP] Verification code issued for ${this.maskEmail(user.email)}`);
+    }
 
     // Dispatch email notification
     void this.emailProvider
