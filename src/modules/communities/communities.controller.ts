@@ -62,6 +62,22 @@ export class CommunitiesController {
     return this.communitiesService.joinCommunityByInviteCode(userId, dto.inviteCode);
   }
 
+  /** Mute / unmute chat push notifications for a community. Body: { muted: boolean } */
+  @Post(':communityId/mute')
+  setMuted(
+    @UserId() userId: string,
+    @Param('communityId') communityId: string,
+    @Body() body: { muted?: boolean },
+  ) {
+    return this.communitiesService.setCommunityMuted(userId, communityId, Boolean(body?.muted));
+  }
+
+  /** Mark a channel read (clears its unread badge on all of the user's devices). */
+  @Post('channels/:channelId/read')
+  markChannelRead(@UserId() userId: string, @Param('channelId') channelId: string) {
+    return this.communitiesService.markChannelRead(userId, channelId);
+  }
+
   @Post(':communityId/leave')
   leaveCommunity(@UserId() userId: string, @Param('communityId') communityId: string) {
     return this.communitiesService.leaveCommunity(userId, communityId);

@@ -17,6 +17,11 @@ import {
 } from './dto/communities.dto.js';
 import { CommunitiesGateway } from './gateways/communities.gateway.js';
 
+/** At most one group-chat push per member per channel in this window (busy lounges stay quiet). */
+const CHANNEL_PUSH_COOLDOWN_MS = 90 * 1000;
+/** Safety cap on how many members one message can push to. */
+const CHANNEL_PUSH_MAX_RECIPIENTS = 1500;
+
 const NATIONAL_LOUNGES_SEED = [
   {
     inviteCode: 'NAT-JAMB-WAEC-2026',
@@ -385,7 +390,7 @@ export class CommunitiesService {
         }),
         this.prisma.communityMember.findMany({
           where: { userId },
-          select: { communityId: true, role: true },
+          select: { communityId: true, role: true, joinedAt: true, notificationsMuted: true },
         }),
         this.prisma.directMessage.count({
           where: {
@@ -399,6 +404,12 @@ export class CommunitiesService {
       ]);
 
     const membershipMap = new Map(myMemberships.map((m) => [m.communityId, m.role]));
+    const mutedSet = new Set(myMemberships.filter((m) => m.notificationsMuted).map((m) => m.communityId));
+    const unreadByChannel = await this.unreadCountsForMember(
+      userId,
+      [...campusCommunities, ...crossSchoolCommunities] as any[],
+      myMemberships,
+    );
 
     const mapCommunity = (c: any) => ({
       id: c.id,
@@ -414,6 +425,8 @@ export class CommunitiesService {
       channelsCount: c._count?.channels || c.channels?.length || 0,
       isMember: membershipMap.has(c.id),
       myRole: membershipMap.get(c.id) || null,
+      notificationsMuted: mutedSet.has(c.id),
+      unreadCount: (c.channels || []).reduce((sum: number, ch: any) => sum + (unreadByChannel.get(ch.id) || 0), 0),
       channels: (c.channels || []).map((ch: any) => ({
         id: ch.id,
         communityId: ch.communityId,
@@ -423,6 +436,7 @@ export class CommunitiesService {
         isDefault: ch.isDefault,
         isReadOnlyForStudents: ch.isReadOnlyForStudents,
         messagesCount: ch._count?.messages || 0,
+        unreadCount: unreadByChannel.get(ch.id) || 0,
       })),
       createdAt: c.createdAt,
     });
@@ -439,6 +453,117 @@ export class CommunitiesService {
   // ============================================================================
   // 2. CREATE / JOIN / LEAVE COMMUNITIES & CHANNELS
   // ============================================================================
+
+  /**
+   * Unread messages per channel for communities the user belongs to: messages from others
+   * after their last read (or after they joined, if they never opened the channel).
+   */
+  private async unreadCountsForMember(
+    userId: string,
+    communities: Array<{ id: string; channels?: Array<{ id: string }> }>,
+    memberships: Array<{ communityId: string; joinedAt: Date }>,
+  ): Promise<Map<string, number>> {
+    const joinedAt = new Map(memberships.map((m) => [m.communityId, m.joinedAt]));
+    const channelIds: string[] = [];
+    for (const c of communities) {
+      if (!joinedAt.has(c.id)) continue;
+      for (const ch of c.channels || []) channelIds.push(ch.id);
+    }
+    const out = new Map<string, number>();
+    if (channelIds.length === 0) return out;
+    try {
+      const rows = await this.prisma.$queryRaw<Array<{ channelId: string; unread: bigint }>>`
+        SELECT m."channelId" AS "channelId", COUNT(*)::bigint AS "unread"
+        FROM "community_messages" m
+        JOIN "community_channels" ch ON ch."id" = m."channelId"
+        JOIN "community_members" cm ON cm."communityId" = ch."communityId" AND cm."userId" = ${userId}
+        LEFT JOIN "community_channel_reads" r ON r."channelId" = m."channelId" AND r."userId" = ${userId}
+        WHERE m."channelId" = ANY(${channelIds}::text[])
+          AND m."senderId" <> ${userId}
+          AND m."createdAt" > COALESCE(r."lastReadAt", cm."joinedAt")
+        GROUP BY m."channelId"`;
+      for (const r of rows) out.set(r.channelId, Number(r.unread));
+    } catch (err) {
+      this.logger.warn(`Unread count query failed: ${(err as Error).message}`);
+    }
+    return out;
+  }
+
+  /** Mark a channel read for the user (called when they open it or read new messages live). */
+  async markChannelRead(userId: string, channelId: string) {
+    await this.gateway.markChannelRead(userId, channelId);
+    return { success: true, channelId };
+  }
+
+  /** Mute / unmute push notifications for one community's chats. */
+  async setCommunityMuted(userId: string, communityId: string, muted: boolean) {
+    const updated = await this.prisma.communityMember.updateMany({
+      where: { communityId, userId },
+      data: { notificationsMuted: Boolean(muted) },
+    });
+    if (updated.count === 0) throw new NotFoundException('Join this community first to change its notifications.');
+    return { success: true, communityId, notificationsMuted: Boolean(muted) };
+  }
+
+  private readonly lastChannelPushAt = new Map<string, number>();
+
+  /**
+   * Push a group message to members who aren't looking at that channel right now.
+   * Throttled per member+channel and skipped for muted communities.
+   */
+  private async notifyChannelMembers(params: {
+    senderId: string;
+    senderName: string;
+    channelId: string;
+    channelName: string;
+    communityId: string;
+    communityName: string;
+    schoolId?: string | null;
+    messageId: string;
+    preview: string;
+    skipUserIds?: Set<string>;
+  }) {
+    try {
+      const members = await this.prisma.communityMember.findMany({
+        where: {
+          communityId: params.communityId,
+          userId: { not: params.senderId },
+          notificationsMuted: false,
+        },
+        select: { userId: true },
+        take: CHANNEL_PUSH_MAX_RECIPIENTS,
+      });
+      const now = Date.now();
+      if (this.lastChannelPushAt.size > 50_000) this.lastChannelPushAt.clear();
+      for (const m of members) {
+        if (params.skipUserIds?.has(m.userId)) continue;
+        if (this.gateway.isViewing(m.userId, `channel:${params.channelId}`)) continue;
+        const key = `${m.userId}:${params.channelId}`;
+        if (now - (this.lastChannelPushAt.get(key) || 0) < CHANNEL_PUSH_COOLDOWN_MS) continue;
+        this.lastChannelPushAt.set(key, now);
+        void this.notifications
+          .dispatchNotification({
+            userId: m.userId,
+            schoolId: params.schoolId || undefined,
+            title: `#${params.channelName} · ${params.communityName}`.slice(0, 80),
+            body: `${params.senderName}: ${params.preview}`.slice(0, 140),
+            category: 'COMMUNITY',
+            deepLink: `/communities?channelId=${params.channelId}`,
+            dataJson: {
+              channelId: params.channelId,
+              communityId: params.communityId,
+              messageId: params.messageId,
+              type: 'CHANNEL_MESSAGE',
+            },
+            // Chat messages go to the phone, not the notifications inbox (it would flood).
+            channels: { inApp: false, push: true, email: false },
+          })
+          .catch(() => {});
+      }
+    } catch (err) {
+      this.logger.warn(`Channel push failed: ${(err as Error).message}`);
+    }
+  }
 
   async createCommunity(userId: string, dto: CreateCommunityDto, explicitSchoolId?: string) {
     const user = await this.prisma.user.findUnique({
@@ -544,6 +669,7 @@ export class CommunitiesService {
       update: {},
       create: { communityId, userId, role: 'MEMBER' },
     });
+    this.gateway.addUserToCommunity(userId, communityId);
 
     return { joined: true, communityId };
   }
@@ -571,6 +697,7 @@ export class CommunitiesService {
     await this.prisma.communityMember.deleteMany({
       where: { communityId, userId },
     });
+    this.gateway.removeUserFromCommunity(userId, communityId);
     return { left: true, communityId };
   }
 
@@ -595,6 +722,8 @@ export class CommunitiesService {
 
     // Auto-enroll member cleanly when opening any public Cross-School or own-Campus channel
     await this.joinCommunity(userId, channel.communityId);
+    // Opening the latest page = read everything up to now.
+    if (!query?.before) void this.gateway.markChannelRead(userId, channelId);
 
     const take = Math.min(Math.max(Number(query?.limit) || 40, 10), 60);
     const where: any = { channelId };
@@ -650,7 +779,7 @@ export class CommunitiesService {
     const [channel, user] = await Promise.all([
       this.prisma.communityChannel.findUnique({
         where: { id: channelId },
-        include: { community: { select: { id: true, zone: true, schoolId: true } } },
+        include: { community: { select: { id: true, name: true, zone: true, schoolId: true } } },
       }),
       this.prisma.user.findUnique({
         where: { id: userId },
@@ -696,17 +825,20 @@ export class CommunitiesService {
       },
     });
 
-    this.gateway.emitChannelMessage(channelId, message);
+    this.gateway.emitChannelMessage(channelId, message, channel.communityId);
+    // Sending means you've seen the channel up to now.
+    void this.gateway.markChannelRead(userId, channelId);
 
-    // Notify replied-to user when offline on the communities socket
+    // Notify the replied-to user unless they're looking at this channel
+    const repliedToId = message.replyTo?.sender?.id;
     if (
-      message.replyTo?.sender?.id &&
-      message.replyTo.sender.id !== userId &&
-      !this.gateway.isUserOnline(message.replyTo.sender.id)
+      repliedToId &&
+      repliedToId !== userId &&
+      !this.gateway.isViewing(repliedToId, `channel:${channelId}`)
     ) {
       try {
         void this.notifications.dispatchNotification({
-          userId: message.replyTo.sender.id,
+          userId: repliedToId,
           schoolId: channel.community.schoolId || undefined,
           title: `${message.sender?.fullName || 'Someone'} replied in #${channel.name} 💬`,
           body: message.content.slice(0, 120),
@@ -735,7 +867,7 @@ export class CommunitiesService {
         })
         .then((members) => {
           for (const m of members) {
-            if (this.gateway.isUserOnline(m.userId)) continue;
+            if (this.gateway.isViewing(m.userId, `channel:${channelId}`)) continue;
             void this.notifications
               .dispatchNotification({
                 userId: m.userId,
@@ -756,6 +888,26 @@ export class CommunitiesService {
           }
         })
         .catch(() => {});
+    } else {
+      // Ordinary group message: push to members who aren't in the chat (throttled, mutable).
+      const skip = new Set<string>();
+      if (repliedToId) skip.add(repliedToId);
+      void this.notifyChannelMembers({
+        senderId: userId,
+        senderName: message.sender?.fullName || 'Someone',
+        channelId,
+        channelName: channel.name,
+        communityId: channel.communityId,
+        communityName: channel.community.name,
+        schoolId: channel.community.schoolId,
+        messageId: message.id,
+        preview: message.content
+          ? message.content.slice(0, 110)
+          : message.attachmentType
+            ? `📎 Sent ${String(message.attachmentType).toLowerCase()}`
+            : 'New message',
+        skipUserIds: skip,
+      });
     }
 
     return message;
@@ -978,6 +1130,23 @@ export class CommunitiesService {
 
     const unreadMap = new Map(unreadGroups.map((g) => [g.conversationId, g._count.id]));
 
+    // Ticks for "my last message" in the list: sent / delivered / read.
+    const mineLast = conversations.filter((c) => c.lastSenderId === userId).map((c) => c.id);
+    const lastMessages = mineLast.length
+      ? await this.prisma.directMessage.findMany({
+          where: { conversationId: { in: mineLast }, senderId: userId },
+          orderBy: { createdAt: 'desc' },
+          distinct: ['conversationId'],
+          select: { conversationId: true, deliveredAt: true, readAt: true },
+        })
+      : [];
+    const statusMap = new Map(
+      lastMessages.map((m) => [
+        m.conversationId,
+        m.readAt ? 'READ' : m.deliveredAt ? 'DELIVERED' : 'SENT',
+      ]),
+    );
+
     return conversations.map((c) => {
       const peer = c.participantAId === userId ? c.participantB : c.participantA;
       return {
@@ -989,6 +1158,7 @@ export class CommunitiesService {
         lastMessageText: c.lastMessageText,
         lastMessageAt: c.lastMessageAt,
         lastSenderId: c.lastSenderId,
+        lastMessageStatus: statusMap.get(c.id) || null,
         unreadCount: unreadMap.get(c.id) || 0,
       };
     });
@@ -1057,21 +1227,14 @@ export class CommunitiesService {
       if (!isNaN(beforeDate.getTime())) where.createdAt = { lt: beforeDate };
     }
 
-    const [messages] = await Promise.all([
-      this.prisma.directMessage.findMany({
-        where,
-        take,
-        orderBy: { createdAt: 'desc' },
-        include: { sender: { select: SENDER_SELECT } },
-      }),
-      // Mark incoming messages read on open
-      this.prisma.directMessage.updateMany({
-        where: { conversationId, senderId: { not: userId }, readAt: null },
-        data: { readAt: new Date() },
-      }),
-    ]);
-
-    this.gateway.emitDmRead(conversationId, userId);
+    // Opening the conversation reads everything sent to me (blue ticks for the sender).
+    if (!query?.before) await this.gateway.markDmRead(userId, conversationId);
+    const messages = await this.prisma.directMessage.findMany({
+      where,
+      take,
+      orderBy: { createdAt: 'desc' },
+      include: { sender: { select: SENDER_SELECT } },
+    });
 
     const peer =
       conversation.participantAId === userId ? conversation.participantB : conversation.participantA;
@@ -1103,10 +1266,18 @@ export class CommunitiesService {
     }
 
     const content = dto.content.trim();
+    const recipientId =
+      conversation.participantAId === userId
+        ? conversation.participantBId
+        : conversation.participantAId;
+    const recipientOnline = this.gateway.isUserOnline(recipientId);
+    const recipientViewing = this.gateway.isViewing(recipientId, `dm:${conversationId}`);
+    const now = new Date();
     const message = await this.prisma.directMessage.create({
       data: {
         conversationId,
         senderId: userId,
+        deliveredAt: recipientOnline ? now : null,
         content,
         attachmentType: dto.attachmentType || null,
         attachmentId: dto.attachmentId || null,
@@ -1131,18 +1302,13 @@ export class CommunitiesService {
       message,
     );
 
-    const recipientId =
-      conversation.participantAId === userId
-        ? conversation.participantBId
-        : conversation.participantAId;
-
-    // Notify offline recipient via 3-channel notification system with direct DM deep link
-    if (!this.gateway.isUserOnline(recipientId)) {
+    // Push unless the recipient has this conversation open right now
+    if (!recipientViewing) {
       try {
         void this.notifications.dispatchNotification({
           userId: recipientId,
           title: `New message from ${message.sender?.fullName || 'Study Peer'} 💬`,
-          body: content.slice(0, 100),
+          body: content ? content.slice(0, 100) : '📎 Sent an attachment',
           category: 'COMMUNITY',
           deepLink: `/communities?tab=DMS&dmId=${conversationId}`,
           dataJson: {

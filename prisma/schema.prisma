@@ -1525,15 +1525,18 @@ model CommunityChannel {
 }
 
 model CommunityMember {
-  id          String         @id @default(uuid())
-  communityId String
-  community   StudyCommunity @relation(fields: [communityId], references: [id], onDelete: Cascade)
-  userId      String
-  user        User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role        String         @default("MEMBER")
-  joinedAt    DateTime       @default(now())
+  id                 String         @id @default(uuid())
+  communityId        String
+  community          StudyCommunity @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  userId             String
+  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role               String         @default("MEMBER")
+  joinedAt           DateTime       @default(now())
+  /// Member muted push notifications for this community's chats.
+  notificationsMuted Boolean        @default(false)
 
   @@unique([communityId, userId])
+  @@index([userId])
   @@map("community_members")
 }
 
@@ -1556,6 +1559,17 @@ model CommunityMessage {
 
   @@index([channelId, createdAt])
   @@map("community_messages")
+}
+
+/// When a member last read a channel (drives per-member unread badges).
+model CommunityChannelRead {
+  userId     String
+  channelId  String
+  lastReadAt DateTime @default(now())
+
+  @@id([userId, channelId])
+  @@index([channelId])
+  @@map("community_channel_reads")
 }
 
 model DirectConversation {
@@ -1587,6 +1601,8 @@ model DirectMessage {
   attachmentType String?
   attachmentId   String?
   attachmentMeta Json?
+  /// Reached the recipient's phone (they were connected). Drives the grey double tick.
+  deliveredAt    DateTime?
   readAt         DateTime?
   createdAt      DateTime           @default(now())
 
