@@ -211,36 +211,51 @@ enum BroadcastTargetScope {
 // ============================================================================
 
 model PlatformConfig {
-  id                               String   @id @default(uuid())
-  key                              String   @unique @default("GLOBAL")
-  marketplacePlatformPercent       Float    @default(20.0)
-  studentReferralCommissionPercent Float    @default(20.0)
-  schoolReferralBountyPercent      Float    @default(10.0)
-  schoolFeeTransactionFeePercent   Float    @default(1.5)
-  minimumWithdrawalKobo            Int      @default(100000)
-  paystackConvenienceFeeKobo       Int      @default(30000)
-  aiProvider                       String   @default("OPENAI")
-  aiTutorModel                     String   @default("gpt-4o-mini")
-  aiSummarizerModel                String   @default("gpt-4o-mini")
-  aiQuizModel                      String   @default("gpt-4o-mini")
-  aiResearchModel                  String   @default("gpt-4o-mini")
-  geminiApiKeyOverride             String?
-  aiResearchSourcesJson            Json?
-  aiBookSourcesJson                Json?
-  aiResearchAutoEnabled            Boolean  @default(false)
-  aiResearchIntervalHours          Int      @default(24)
-  maintenanceMode                  Boolean  @default(false)
-  maintenanceMessage               String?
-  allowPublicSignups               Boolean  @default(true)
-  requireSuperAdminOtp             Boolean  @default(true)
-  enforceInstitutionSubscriptions  Boolean  @default(false)
-  enforceIndependentSubscriptions  Boolean  @default(false)
+  id                                  String   @id @default(uuid())
+  key                                 String   @unique @default("GLOBAL")
+  marketplacePlatformPercent          Float    @default(20.0)
+  studentReferralCommissionPercent    Float    @default(20.0)
+  schoolReferralBountyPercent         Float    @default(10.0)
+  schoolFeeTransactionFeePercent      Float    @default(1.5)
+  minimumWithdrawalKobo               Int      @default(100000)
+  paystackConvenienceFeeKobo          Int      @default(30000)
+  aiProvider                          String   @default("OPENAI")
+  aiTutorModel                        String   @default("gpt-4o-mini")
+  aiSummarizerModel                   String   @default("gpt-4o-mini")
+  aiQuizModel                         String   @default("gpt-4o-mini")
+  aiResearchModel                     String   @default("gpt-4o-mini")
+  geminiApiKeyOverride                String?
+  aiResearchSourcesJson               Json?
+  aiBookSourcesJson                   Json?
+  aiResearchAutoEnabled               Boolean  @default(false)
+  aiResearchIntervalHours             Int      @default(24)
+  maintenanceMode                     Boolean  @default(false)
+  maintenanceMessage                  String?
+  allowPublicSignups                  Boolean  @default(true)
+  requireSuperAdminOtp                Boolean  @default(true)
+  enforceInstitutionSubscriptions     Boolean  @default(false)
+  enforceIndependentSubscriptions     Boolean  @default(false)
   // AI note summarization gating (super admin controlled)
-  requireSubscriptionForLargeNotes Boolean  @default(false)
-  largeNotePageThreshold           Int      @default(60)
-  requireSubscriptionForOcr        Boolean  @default(false)
-  updatedAt                        DateTime @updatedAt
-  createdAt                        DateTime @default(now())
+  requireSubscriptionForLargeNotes    Boolean  @default(false)
+  largeNotePageThreshold              Int      @default(60)
+  requireSubscriptionForOcr           Boolean  @default(false)
+  // Live group battles (super admin controlled)
+  groupBattleEnabled                  Boolean  @default(true)
+  /// Off (launch): everyone uses the standard limits. On: free-plan students use the free limits.
+  groupBattleTieToSubscription        Boolean  @default(false)
+  groupBattleMinPlayers               Int      @default(2)
+  // Standard limits (everyone while not tied; subscribers once tied). 0 = unlimited.
+  groupBattleMaxPlayers               Int      @default(20)
+  groupBattleDailyHosts               Int      @default(0)
+  groupBattleDailyPlays               Int      @default(0)
+  // Free-plan limits (only used when tied to subscriptions). 0 = unlimited for daily limits.
+  groupBattleFreeCanHost              Boolean  @default(true)
+  groupBattleJoinRequiresSubscription Boolean  @default(false)
+  groupBattleFreeDailyHosts           Int      @default(2)
+  groupBattleFreeDailyPlays           Int      @default(0)
+  groupBattleFreeMaxPlayers           Int      @default(4)
+  updatedAt                           DateTime @updatedAt
+  createdAt                           DateTime @default(now())
 
   @@map("platform_configs")
 }
@@ -335,11 +350,11 @@ model School {
   suspensionReason                   String?
   ratingScore                        Float                    @default(0)
   customMarketplaceCommissionPercent Float?
-  defaultMinAttendancePercent        Float                   @default(75.0)
+  defaultMinAttendancePercent        Float                    @default(75.0)
   terminologyConfig                  Json?
-  masterSecretKey                    String?                 @unique
+  masterSecretKey                    String?                  @unique
   secretKeyCreatedAt                 DateTime?
-  academicContinuityMode             String                  @default("ACTIVE")
+  academicContinuityMode             String                   @default("ACTIVE")
   strikeNoticeTitle                  String?
   strikeNoticeBody                   String?
   strikePausedAt                     DateTime?
@@ -481,22 +496,22 @@ model SchoolCalendarEvent {
 }
 
 model AcademicUnit {
-  id           String       @id @default(uuid())
-  schoolId     String
-  school       School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  name         String
-  code         String
-  unitType     String       @default("FACULTY")
-  deanOrHeadId String?
-  description  String?
+  id               String            @id @default(uuid())
+  schoolId         String
+  school           School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  name             String
+  code             String
+  unitType         String            @default("FACULTY")
+  deanOrHeadId     String?
+  description      String?
   departments      Department[]
   sugRoleConfigs   SugRoleConfig[]
   sugOfficeHolders SugOfficeHolder[]
   sugElections     SugElection[]
   paymentAccounts  PaymentAccount[]
   feeStructures    FeeStructure[]
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 
   @@unique([schoolId, code])
   @@index([schoolId])
@@ -504,14 +519,14 @@ model AcademicUnit {
 }
 
 model Department {
-  id          String           @id @default(uuid())
-  schoolId    String
-  school      School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  unitId      String?
-  unit        AcademicUnit?    @relation(fields: [unitId], references: [id], onDelete: SetNull)
-  name        String
-  code        String
-  hodId       String?
+  id                        String                     @id @default(uuid())
+  schoolId                  String
+  school                    School                     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  unitId                    String?
+  unit                      AcademicUnit?              @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  name                      String
+  code                      String
+  hodId                     String?
   classes                   SchoolClass[]
   subjects                  SchoolSubject[]
   students                  StudentProfile[]
@@ -524,8 +539,8 @@ model Department {
   sugElections              SugElection[]
   paymentAccounts           PaymentAccount[]
   feeStructures             FeeStructure[]
-  createdAt   DateTime         @default(now())
-  updatedAt   DateTime         @updatedAt
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
 
   @@unique([schoolId, code])
   @@index([schoolId, unitId])
@@ -533,27 +548,27 @@ model Department {
 }
 
 model SchoolClass {
-  id                 String                @id @default(uuid())
-  schoolId           String
-  school             School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  departmentId       String?
-  department         Department?           @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  name               String
-  levelCode          String?
-  termOrSemester     String?
-  inviteCode           String                @unique
-  formTeacherId        String?
-  minAttendancePercent Int                   @default(75)
-  students             User[]
-  subjects           SchoolSubject[]
-  enrollments        ClassEnrollment[]
-  teacherProfiles    TeacherProfile[]
-  studentProfiles    StudentProfile[]
-  notes              Note[]
-  quizzes            Quiz[]
-  attendanceSessions AttendanceSession[]
-  subjectGrades      StudentSubjectGrade[]
-  reportCards        TerminalReportCard[]
+  id                       String                          @id @default(uuid())
+  schoolId                 String
+  school                   School                          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  departmentId             String?
+  department               Department?                     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  name                     String
+  levelCode                String?
+  termOrSemester           String?
+  inviteCode               String                          @unique
+  formTeacherId            String?
+  minAttendancePercent     Int                             @default(75)
+  students                 User[]
+  subjects                 SchoolSubject[]
+  enrollments              ClassEnrollment[]
+  teacherProfiles          TeacherProfile[]
+  studentProfiles          StudentProfile[]
+  notes                    Note[]
+  quizzes                  Quiz[]
+  attendanceSessions       AttendanceSession[]
+  subjectGrades            StudentSubjectGrade[]
+  reportCards              TerminalReportCard[]
   marketplaceItems         MarketplaceItem[]
   teacherHistory           ClassTeacherAssignmentHistory[]
   courseRepAssignments     CourseRepAssignment[]
@@ -563,8 +578,8 @@ model SchoolClass {
   sugOfficeHolders         SugOfficeHolder[]
   feeStructures            FeeStructure[]
   promotionClassReviews    PromotionClassReview[]
-  createdAt          DateTime              @default(now())
-  updatedAt          DateTime              @updatedAt
+  createdAt                DateTime                        @default(now())
+  updatedAt                DateTime                        @updatedAt
 
   @@index([schoolId])
   @@index([departmentId])
@@ -572,31 +587,31 @@ model SchoolClass {
 }
 
 model SchoolSubject {
-  id                   String                @id @default(uuid())
-  schoolId             String
-  school               School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  classId              String
-  schoolClass          SchoolClass           @relation(fields: [classId], references: [id], onDelete: Cascade)
-  departmentId         String?
-  department           Department?           @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  teacherId            String?
-  teacher              User?                 @relation("TeacherSubjects", fields: [teacherId], references: [id], onDelete: SetNull)
-  assignedTeachers     TeacherProfile[]
-  name                 String
-  courseCode           String
-  creditUnits          Int?
-  minAttendancePercent Float                 @default(75.0)
-  notes                Note[]
-  quizzes              Quiz[]
-  attendanceSessions   AttendanceSession[]
-  assessmentConfig     AssessmentConfig?
+  id                       String                    @id @default(uuid())
+  schoolId                 String
+  school                   School                    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classId                  String
+  schoolClass              SchoolClass               @relation(fields: [classId], references: [id], onDelete: Cascade)
+  departmentId             String?
+  department               Department?               @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  teacherId                String?
+  teacher                  User?                     @relation("TeacherSubjects", fields: [teacherId], references: [id], onDelete: SetNull)
+  assignedTeachers         TeacherProfile[]
+  name                     String
+  courseCode               String
+  creditUnits              Int?
+  minAttendancePercent     Float                     @default(75.0)
+  notes                    Note[]
+  quizzes                  Quiz[]
+  attendanceSessions       AttendanceSession[]
+  assessmentConfig         AssessmentConfig?
   subjectGrades            StudentSubjectGrade[]
   marketplaceItems         MarketplaceItem[]
   courseRepAssignments     CourseRepAssignment[]
   courseRepBroadcasts      CourseRepBroadcast[]
   courseRepAttendanceSlips CourseRepAttendanceSlip[]
-  createdAt            DateTime              @default(now())
-  updatedAt            DateTime              @updatedAt
+  createdAt                DateTime                  @default(now())
+  updatedAt                DateTime                  @updatedAt
 
   @@index([schoolId, classId])
   @@index([departmentId])
@@ -620,134 +635,134 @@ model ClassEnrollment {
 // ============================================================================
 
 model User {
-  id                String               @id @default(uuid())
-  email             String               @unique
-  passwordHash      String?
-  fullName          String?
-  username          String?
-  avatarUrl         String?
-  role              UserRole             @default(STUDENT)
-  schoolId          String?
-  school            School?              @relation(fields: [schoolId], references: [id], onDelete: SetNull)
-  classId           String?
-  schoolClass       SchoolClass?         @relation(fields: [classId], references: [id], onDelete: SetNull)
-  studentCode       String?
-  loginId           String?
-  mustChangePassword         Boolean              @default(false)
-  isSuspended                Boolean              @default(false)
-  suspendedAt                DateTime?
-  suspendedById              String?
-  suspensionReason           String?
-  isSuperAdminActive         Boolean              @default(true)
-  superAdminPermissionTier   String?
-  invitedBySuperAdminId      String?
-  lastLoginAt                DateTime?
-  plan                       SubscriptionPlanType @default(free)
-  billingCycle               BillingCycle?
-  subscriptionStart          DateTime?
-  subscriptionEnd            DateTime?
-  customFreeFeatures         String[]             @default([])
+  id                          String               @id @default(uuid())
+  email                       String               @unique
+  passwordHash                String?
+  fullName                    String?
+  username                    String?
+  avatarUrl                   String?
+  role                        UserRole             @default(STUDENT)
+  schoolId                    String?
+  school                      School?              @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  classId                     String?
+  schoolClass                 SchoolClass?         @relation(fields: [classId], references: [id], onDelete: SetNull)
+  studentCode                 String?
+  loginId                     String?
+  mustChangePassword          Boolean              @default(false)
+  isSuspended                 Boolean              @default(false)
+  suspendedAt                 DateTime?
+  suspendedById               String?
+  suspensionReason            String?
+  isSuperAdminActive          Boolean              @default(true)
+  superAdminPermissionTier    String?
+  invitedBySuperAdminId       String?
+  lastLoginAt                 DateTime?
+  plan                        SubscriptionPlanType @default(free)
+  billingCycle                BillingCycle?
+  subscriptionStart           DateTime?
+  subscriptionEnd             DateTime?
+  customFreeFeatures          String[]             @default([])
   customFreeFeaturesExpiresAt DateTime?
-  streak            Int                  @default(0)
-  longestStreak     Int                  @default(0)
-  lastCompletedDate String?
-  courses           String[]             @default([])
-  motivation        String?
-  xpPoints          Int                  @default(0)
-  gameHintCredits   Int                  @default(0)
-  referralCode      String               @unique
-  referredById      String?
-  referredBy        User?                @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
-  referrals         User[]               @relation("UserReferrals")
-  notifyInApp       Boolean              @default(true)
-  notifyPush        Boolean              @default(true)
-  notifyEmail       Boolean              @default(true)
+  streak                      Int                  @default(0)
+  longestStreak               Int                  @default(0)
+  lastCompletedDate           String?
+  courses                     String[]             @default([])
+  motivation                  String?
+  xpPoints                    Int                  @default(0)
+  gameHintCredits             Int                  @default(0)
+  referralCode                String               @unique
+  referredById                String?
+  referredBy                  User?                @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
+  referrals                   User[]               @relation("UserReferrals")
+  notifyInApp                 Boolean              @default(true)
+  notifyPush                  Boolean              @default(true)
+  notifyEmail                 Boolean              @default(true)
 
-  refreshTokens        RefreshToken[]
-  devicePushTokens     DevicePushToken[]
-  usageTracking        UsageTracking[]
-  userCourses          UserCourse[]
-  notes                Note[]
-  quizzes              Quiz[]
-  pastQuestions        PastQuestion[]
-  practiceQuestionSets PracticeQuestionSet[]
-  studyPlans           StudyPlan[]
-  studyTasks           StudyTask[]
-  taughtSubjects       SchoolSubject[]       @relation("TeacherSubjects")
-  classEnrollments     ClassEnrollment[]
-  attendanceRecords    AttendanceRecord[]
-  subjectGrades        StudentSubjectGrade[]
-  reportCards          TerminalReportCard[]
-  feePayments          SchoolFeePayment[]
-  wallet               Wallet?
-  referralsMade        Referral[]            @relation("ReferrerRelation")
-  referralReceived     Referral?             @relation("ReferredUserRelation")
-  withdrawalRequests   WithdrawalRequest[]
-  marketplaceItems     MarketplaceItem[]
-  marketplacePurchases MarketplacePurchase[]
-  createdCommunities   StudyCommunity[]
-  communityMemberships CommunityMember[]
-  communityMessages    CommunityMessage[]
-  dmConversationsA     DirectConversation[]  @relation("DmParticipantA")
-  dmConversationsB     DirectConversation[]  @relation("DmParticipantB")
-  directMessagesSent   DirectMessage[]       @relation("DmSender")
-  hostedGames          GameMatch[]           @relation("HostUserGames")
-  opponentGames        GameMatch[]           @relation("OpponentUserGames")
-  notifications        Notification[]
-  memberships          Membership[]
-  teacherProfile       TeacherProfile?
-  studentProfile       StudentProfile?
-  cbtSubmissions            CbtSubmission[]
-  auditLogs                 AuditLog[]
-  loginOtps                 LoginOtp[]
-  courseRepAssignments      CourseRepAssignment[]      @relation("CourseRepStudent")
-  delegatedCourseReps       CourseRepAssignment[]      @relation("CourseRepDelegator")
-  courseRepBroadcasts       CourseRepBroadcast[]
-  createdAttendanceSlips    CourseRepAttendanceSlip[]  @relation("SlipCreator")
-  signedAttendanceSlips     CourseRepAttendanceSlipEntry[]
-  uploadedDepartmentalPqs   DepartmentalPastQuestion[] @relation("DeptPqUploader")
-  sugOfficeHolders          SugOfficeHolder[]          @relation("SugHolderUser")
-  sugElectionCandidacies    SugElectionCandidate[]     @relation("SugCandidateUser")
-  sugElectionVotes          SugElectionVote[]          @relation("SugVoterUser")
-  sugPosts                  SugPost[]                  @relation("SugPostAuthor")
-  sugWelfareTickets         SugWelfareTicket[]         @relation("SugWelfareReporter")
-  sugMessagesSent           SugLeaderMessage[]         @relation("SugMsgSender")
-  sugMessagesReceived       SugLeaderMessage[]         @relation("SugMsgRecipient")
-  sugEndorsementsReceived   SugEndorsementNominee[]    @relation("SugNomineeUser")
-  sugNominationsMade        SugEndorsementNominee[]    @relation("SugNominatorUser")
-  sugEndorsementVotes       SugEndorsementVote[]       @relation("SugEndorserUser")
-  studentInvoices           StudentInvoice[]           @relation("StudentInvoices")
-  studentPayments           FinancePayment[]           @relation("StudentPayments")
-  recordedPayments          FinancePayment[]           @relation("RecordedPayments")
-  verifiedPayments          FinancePayment[]           @relation("VerifiedPayments")
-  paymentEvidences          PaymentEvidence[]          @relation("StudentEvidences")
-  reviewedEvidences         PaymentEvidence[]          @relation("ReviewedEvidences")
-  createdFeeStructures      FeeStructure[]             @relation("FeeStructureCreator")
-  approvedFeeStructures     FeeStructure[]             @relation("FeeStructureApprover")
-  uploadedReconciliationBatches ReconciliationBatch[]  @relation("ReconciliationUploader")
-  studentReceipts           FinanceReceipt[]           @relation("StudentReceipts")
-  financialAuditLogs        FinancialAuditLog[]        @relation("ActorFinancialAudits")
-  executedPromotionBatches  PromotionBatch[]           @relation("PromotionBatchExecutor")
-  rolledBackPromotionBatches PromotionBatch[]          @relation("PromotionBatchRollbacker")
-  promotionEntries          PromotionBatchEntry[]      @relation("PromotionEntryStudent")
-  reviewedPromotionClasses  PromotionClassReview[]     @relation("PromotionClassReviewer")
-  createdTournaments        AcademicTournament[]       @relation("TournamentCreator")
-  tournamentEntries         TournamentEntry[]          @relation("TournamentParticipant")
-  registeredTournamentEntries TournamentEntry[]        @relation("TournamentRegistrar")
-  tournamentSpectatorEvents TournamentSpectatorEvent[] @relation("TournamentSpectator")
-  reviewedOpportunities     CuratedOpportunity[]       @relation("OpportunityReviewer")
-  triggeredAiRuns           AiResearchRun[]            @relation("AiRunTrigger")
-  postedSchoolVacancies     SchoolVacancy[]            @relation("SchoolVacancyPoster")
-  sentSuperAdminBroadcasts  SuperAdminBroadcast[]      @relation("SuperAdminBroadcastSender")
-  performedSubscriptionChanges SchoolSubscriptionHistory[] @relation("SubHistoryActor")
-  moderatedMarketplaceItems MarketplaceItem[]          @relation("MarketplaceModerator")
-  parentLinks               ParentChildLink[]          @relation("ParentAccountLinks")
-  childLinks                ParentChildLink[]          @relation("ChildAccountLinks")
-  authoredCirculars         SchoolCircular[]           @relation("SchoolCircularAuthor")
-  createdSchoolAds          SchoolAdCampaign[]         @relation("SchoolAdCreator")
-  reviewedSchoolAds         SchoolAdCampaign[]         @relation("SchoolAdReviewer")
-  submittedAdmissions       AdmissionApplication[]     @relation("UserAdmissionApplications")
-  reviewedAdmissions        AdmissionApplication[]     @relation("AdmissionReviewer")
+  refreshTokens                 RefreshToken[]
+  devicePushTokens              DevicePushToken[]
+  usageTracking                 UsageTracking[]
+  userCourses                   UserCourse[]
+  notes                         Note[]
+  quizzes                       Quiz[]
+  pastQuestions                 PastQuestion[]
+  practiceQuestionSets          PracticeQuestionSet[]
+  studyPlans                    StudyPlan[]
+  studyTasks                    StudyTask[]
+  taughtSubjects                SchoolSubject[]                @relation("TeacherSubjects")
+  classEnrollments              ClassEnrollment[]
+  attendanceRecords             AttendanceRecord[]
+  subjectGrades                 StudentSubjectGrade[]
+  reportCards                   TerminalReportCard[]
+  feePayments                   SchoolFeePayment[]
+  wallet                        Wallet?
+  referralsMade                 Referral[]                     @relation("ReferrerRelation")
+  referralReceived              Referral?                      @relation("ReferredUserRelation")
+  withdrawalRequests            WithdrawalRequest[]
+  marketplaceItems              MarketplaceItem[]
+  marketplacePurchases          MarketplacePurchase[]
+  createdCommunities            StudyCommunity[]
+  communityMemberships          CommunityMember[]
+  communityMessages             CommunityMessage[]
+  dmConversationsA              DirectConversation[]           @relation("DmParticipantA")
+  dmConversationsB              DirectConversation[]           @relation("DmParticipantB")
+  directMessagesSent            DirectMessage[]                @relation("DmSender")
+  hostedGames                   GameMatch[]                    @relation("HostUserGames")
+  opponentGames                 GameMatch[]                    @relation("OpponentUserGames")
+  notifications                 Notification[]
+  memberships                   Membership[]
+  teacherProfile                TeacherProfile?
+  studentProfile                StudentProfile?
+  cbtSubmissions                CbtSubmission[]
+  auditLogs                     AuditLog[]
+  loginOtps                     LoginOtp[]
+  courseRepAssignments          CourseRepAssignment[]          @relation("CourseRepStudent")
+  delegatedCourseReps           CourseRepAssignment[]          @relation("CourseRepDelegator")
+  courseRepBroadcasts           CourseRepBroadcast[]
+  createdAttendanceSlips        CourseRepAttendanceSlip[]      @relation("SlipCreator")
+  signedAttendanceSlips         CourseRepAttendanceSlipEntry[]
+  uploadedDepartmentalPqs       DepartmentalPastQuestion[]     @relation("DeptPqUploader")
+  sugOfficeHolders              SugOfficeHolder[]              @relation("SugHolderUser")
+  sugElectionCandidacies        SugElectionCandidate[]         @relation("SugCandidateUser")
+  sugElectionVotes              SugElectionVote[]              @relation("SugVoterUser")
+  sugPosts                      SugPost[]                      @relation("SugPostAuthor")
+  sugWelfareTickets             SugWelfareTicket[]             @relation("SugWelfareReporter")
+  sugMessagesSent               SugLeaderMessage[]             @relation("SugMsgSender")
+  sugMessagesReceived           SugLeaderMessage[]             @relation("SugMsgRecipient")
+  sugEndorsementsReceived       SugEndorsementNominee[]        @relation("SugNomineeUser")
+  sugNominationsMade            SugEndorsementNominee[]        @relation("SugNominatorUser")
+  sugEndorsementVotes           SugEndorsementVote[]           @relation("SugEndorserUser")
+  studentInvoices               StudentInvoice[]               @relation("StudentInvoices")
+  studentPayments               FinancePayment[]               @relation("StudentPayments")
+  recordedPayments              FinancePayment[]               @relation("RecordedPayments")
+  verifiedPayments              FinancePayment[]               @relation("VerifiedPayments")
+  paymentEvidences              PaymentEvidence[]              @relation("StudentEvidences")
+  reviewedEvidences             PaymentEvidence[]              @relation("ReviewedEvidences")
+  createdFeeStructures          FeeStructure[]                 @relation("FeeStructureCreator")
+  approvedFeeStructures         FeeStructure[]                 @relation("FeeStructureApprover")
+  uploadedReconciliationBatches ReconciliationBatch[]          @relation("ReconciliationUploader")
+  studentReceipts               FinanceReceipt[]               @relation("StudentReceipts")
+  financialAuditLogs            FinancialAuditLog[]            @relation("ActorFinancialAudits")
+  executedPromotionBatches      PromotionBatch[]               @relation("PromotionBatchExecutor")
+  rolledBackPromotionBatches    PromotionBatch[]               @relation("PromotionBatchRollbacker")
+  promotionEntries              PromotionBatchEntry[]          @relation("PromotionEntryStudent")
+  reviewedPromotionClasses      PromotionClassReview[]         @relation("PromotionClassReviewer")
+  createdTournaments            AcademicTournament[]           @relation("TournamentCreator")
+  tournamentEntries             TournamentEntry[]              @relation("TournamentParticipant")
+  registeredTournamentEntries   TournamentEntry[]              @relation("TournamentRegistrar")
+  tournamentSpectatorEvents     TournamentSpectatorEvent[]     @relation("TournamentSpectator")
+  reviewedOpportunities         CuratedOpportunity[]           @relation("OpportunityReviewer")
+  triggeredAiRuns               AiResearchRun[]                @relation("AiRunTrigger")
+  postedSchoolVacancies         SchoolVacancy[]                @relation("SchoolVacancyPoster")
+  sentSuperAdminBroadcasts      SuperAdminBroadcast[]          @relation("SuperAdminBroadcastSender")
+  performedSubscriptionChanges  SchoolSubscriptionHistory[]    @relation("SubHistoryActor")
+  moderatedMarketplaceItems     MarketplaceItem[]              @relation("MarketplaceModerator")
+  parentLinks                   ParentChildLink[]              @relation("ParentAccountLinks")
+  childLinks                    ParentChildLink[]              @relation("ChildAccountLinks")
+  authoredCirculars             SchoolCircular[]               @relation("SchoolCircularAuthor")
+  createdSchoolAds              SchoolAdCampaign[]             @relation("SchoolAdCreator")
+  reviewedSchoolAds             SchoolAdCampaign[]             @relation("SchoolAdReviewer")
+  submittedAdmissions           AdmissionApplication[]         @relation("UserAdmissionApplications")
+  reviewedAdmissions            AdmissionApplication[]         @relation("AdmissionReviewer")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -780,15 +795,15 @@ model Membership {
 }
 
 model TeacherProfile {
-  id                   String          @id @default(uuid())
-  userId               String          @unique
-  user                 User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                   String                          @id @default(uuid())
+  userId               String                          @unique
+  user                 User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
   schoolId             String
-  school               School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school               School                          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   staffId              String?
   departmentId         String?
-  department           Department?     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  title                String?         @default("Teacher")
+  department           Department?                     @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  title                String?                         @default("Teacher")
   specialization       String?
   educationLevel       String?
   qualificationDetails String?
@@ -798,12 +813,12 @@ model TeacherProfile {
   employmentType       String?
   yearsOfExperience    Int?
   dateHired            DateTime?
-  handlesAllSubjects   Boolean         @default(false)
+  handlesAllSubjects   Boolean                         @default(false)
   assignedClasses      SchoolClass[]
   assignedSubjects     SchoolSubject[]
   classHistory         ClassTeacherAssignmentHistory[]
-  createdAt            DateTime        @default(now())
-  updatedAt            DateTime        @updatedAt
+  createdAt            DateTime                        @default(now())
+  updatedAt            DateTime                        @updatedAt
 
   @@unique([schoolId, staffId])
   @@index([schoolId])
@@ -812,16 +827,16 @@ model TeacherProfile {
 }
 
 model StudentProfile {
-  id                  String       @id @default(uuid())
-  userId              String       @unique
-  user                User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  schoolId            String
-  school              School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  matricOrAdmissionNo String?
-  departmentId        String?
-  department          Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  classId             String?
-  schoolClass         SchoolClass? @relation(fields: [classId], references: [id], onDelete: SetNull)
+  id                   String       @id @default(uuid())
+  userId               String       @unique
+  user                 User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schoolId             String
+  school               School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  matricOrAdmissionNo  String?
+  departmentId         String?
+  department           Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  classId              String?
+  schoolClass          SchoolClass? @relation(fields: [classId], references: [id], onDelete: SetNull)
   level                String?      @default("100L")
   age                  Int?
   guardianName         String?
@@ -1010,33 +1025,33 @@ model NoteSourceChunk {
 }
 
 model Quiz {
-  id                 String         @id @default(uuid())
+  id                 String          @id @default(uuid())
   userId             String
-  user               User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user               User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   noteId             String?
-  note               Note?          @relation(fields: [noteId], references: [id], onDelete: SetNull)
+  note               Note?           @relation(fields: [noteId], references: [id], onDelete: SetNull)
   schoolId           String?
-  school             School?        @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  school             School?         @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   classId            String?
-  schoolClass        SchoolClass?   @relation(fields: [classId], references: [id], onDelete: SetNull)
+  schoolClass        SchoolClass?    @relation(fields: [classId], references: [id], onDelete: SetNull)
   subjectId          String?
-  subject            SchoolSubject? @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  subject            SchoolSubject?  @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   title              String
-  courseCode         String         @default("General")
-  color              String         @default("#6366F1")
+  courseCode         String          @default("General")
+  color              String          @default("#6366F1")
   questions          Json
-  score              Float          @default(0)
-  percentage         Float          @default(0)
-  totalMarks         Int            @default(0)
-  totalPossibleMarks Int            @default(10)
-  correctCount       Int            @default(0)
-  completed          Boolean        @default(false)
-  timeLimit          Int            @default(600)
-  isClassCbt         Boolean        @default(false)
+  score              Float           @default(0)
+  percentage         Float           @default(0)
+  totalMarks         Int             @default(0)
+  totalPossibleMarks Int             @default(10)
+  correctCount       Int             @default(0)
+  completed          Boolean         @default(false)
+  timeLimit          Int             @default(600)
+  isClassCbt         Boolean         @default(false)
   dueDate            DateTime?
   cbtSubmissions     CbtSubmission[]
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
   @@index([userId])
   @@index([schoolId, classId])
@@ -1314,21 +1329,21 @@ model SchoolFeePayment {
 // ============================================================================
 
 model Wallet {
-  id                   String              @id @default(uuid())
-  userId               String              @unique
-  user                 User                @relation(fields: [userId], references: [id], onDelete: Cascade)
-  availableBalanceKobo Int                 @default(0)
-  pendingBalanceKobo   Int                 @default(0)
-  totalWithdrawnKobo   Int                 @default(0)
+  id                    String              @id @default(uuid())
+  userId                String              @unique
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  availableBalanceKobo  Int                 @default(0)
+  pendingBalanceKobo    Int                 @default(0)
+  totalWithdrawnKobo    Int                 @default(0)
   bankName              String?
   bankCode              String?
   accountNumber         String?
   accountName           String?
   paystackRecipientCode String?
   transactions          WalletTransaction[]
-  withdrawals          WithdrawalRequest[]
-  createdAt            DateTime            @default(now())
-  updatedAt            DateTime            @updatedAt
+  withdrawals           WithdrawalRequest[]
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
 
   @@map("wallets")
 }
@@ -1364,13 +1379,13 @@ model Referral {
 }
 
 model WithdrawalRequest {
-  id              String           @id @default(uuid())
-  walletId        String
-  wallet          Wallet           @relation(fields: [walletId], references: [id], onDelete: Cascade)
-  userId          String
-  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  amountKobo      Int
-  status          WithdrawalStatus @default(PENDING)
+  id                     String           @id @default(uuid())
+  walletId               String
+  wallet                 Wallet           @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  userId                 String
+  user                   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amountKobo             Int
+  status                 WithdrawalStatus @default(PENDING)
   bankDetailsJson        Json
   paystackRecipientCode  String?
   paystackTransferCode   String?
@@ -1378,62 +1393,62 @@ model WithdrawalRequest {
   paystackTransferStatus String?
   rejectionReason        String?
   processedAt            DateTime?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
 
   @@index([userId, status])
   @@map("withdrawal_requests")
 }
 
 model MarketplaceItem {
-  id                              String                @id @default(uuid())
+  id                              String                     @id @default(uuid())
   sellerId                        String
-  seller                          User                  @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  seller                          User                       @relation(fields: [sellerId], references: [id], onDelete: Cascade)
   schoolId                        String?
-  school                          School?               @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  school                          School?                    @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   title                           String
-  description                     String                @db.Text
+  description                     String                     @db.Text
   authorName                      String?
-  courseCode                      String                @default("General")
-  institutionType                 InstitutionType       @default(UNIVERSITY)
-  priceKobo                       Int                   @default(0)
-  isFree                          Boolean               @default(false)
+  courseCode                      String                     @default("General")
+  institutionType                 InstitutionType            @default(UNIVERSITY)
+  priceKobo                       Int                        @default(0)
+  isFree                          Boolean                    @default(false)
   coverUrl                        String?
   encryptedFileUrl                String
-  pageCount                       Int                   @default(1)
-  status                          MarketplaceItemStatus @default(PENDING)
+  pageCount                       Int                        @default(1)
+  status                          MarketplaceItemStatus      @default(PENDING)
   visibilityScope                 MarketplaceVisibilityScope @default(PUBLIC_MARKETPLACE)
   facultyName                     String?
   departmentName                  String?
   levelName                       String?
   termOrSemester                  String?
   classId                         String?
-  schoolClass                     SchoolClass?          @relation(fields: [classId], references: [id], onDelete: SetNull)
+  schoolClass                     SchoolClass?               @relation(fields: [classId], references: [id], onDelete: SetNull)
   subjectId                       String?
-  subject                         SchoolSubject?        @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  subject                         SchoolSubject?             @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   fileSize                        Int?
-  format                          String?               @default("PDF")
-  materialType                    String                @default("BOOK")
+  format                          String?                    @default("PDF")
+  materialType                    String                     @default("BOOK")
   royaltySplitJson                Json?
   paystackSubaccountCode          String?
-  downloadCount                   Int                   @default(0)
+  downloadCount                   Int                        @default(0)
   customPlatformCommissionPercent Float?
-  salesCount                      Int                   @default(0)
-  isPlatformOwned                 Boolean               @default(false)
-  isAiFetched                     Boolean               @default(false)
+  salesCount                      Int                        @default(0)
+  isPlatformOwned                 Boolean                    @default(false)
+  isAiFetched                     Boolean                    @default(false)
   sourceProvider                  String?
   originalSourceUrl               String?
-  sourceUrlHash                   String?               @unique
+  sourceUrlHash                   String?                    @unique
   licenseType                     String?
   aiQualityScore                  Int?
-  aiReviewNotes                   String?               @db.Text
+  aiReviewNotes                   String?                    @db.Text
   moderationReason                String?
   moderatedById                   String?
-  moderatedBy                     User?                 @relation("MarketplaceModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+  moderatedBy                     User?                      @relation("MarketplaceModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
   moderatedAt                     DateTime?
   purchases                       MarketplacePurchase[]
-  createdAt                       DateTime              @default(now())
-  updatedAt                       DateTime              @updatedAt
+  createdAt                       DateTime                   @default(now())
+  updatedAt                       DateTime                   @updatedAt
 
   @@index([status, institutionType])
   @@index([visibilityScope])
@@ -1602,6 +1617,29 @@ model GameMatch {
   @@index([hostUserId])
   @@index([schoolId, mode])
   @@map("game_matches")
+}
+
+/// One row per live group battle that actually started (used for free daily limits + analytics).
+model GroupBattleSession {
+  id                String    @id @default(uuid())
+  hostUserId        String
+  pin               String
+  noteId            String?
+  playerCount       Int       @default(0)
+  questionCount     Int       @default(0)
+  hostWasSubscribed Boolean   @default(false)
+  /// false when the host ran the game as quizmaster ("Just host") instead of playing.
+  hostPlayed        Boolean   @default(true)
+  /// Everyone who played (used for daily play limits).
+  participantIds    String[]  @default([])
+  status            String    @default("IN_PROGRESS")
+  resultsJson       Json?
+  createdAt         DateTime  @default(now())
+  completedAt       DateTime?
+
+  @@index([hostUserId, createdAt])
+  @@index([createdAt])
+  @@map("group_battle_sessions")
 }
 
 model Notification {
@@ -1790,35 +1828,35 @@ model SugOnboardingCampaign {
 // ============================================================================
 
 model SugRoleConfig {
-  id                     String       @id @default(uuid())
+  id                     String                  @id @default(uuid())
   schoolId               String
-  school                 School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school                 School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   title                  String
-  tier                   String       @default("SUG_CENTRAL") // SUG_CENTRAL | FACULTY | DEPARTMENT | COURSE_REP
+  tier                   String                  @default("SUG_CENTRAL") // SUG_CENTRAL | FACULTY | DEPARTMENT | COURSE_REP
   unitId                 String?
-  unit                   AcademicUnit? @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  unit                   AcademicUnit?           @relation(fields: [unitId], references: [id], onDelete: SetNull)
   departmentId           String?
-  department             Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  department             Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   description            String?
-  dueForElection         Boolean      @default(false)
-  isSelectionOpen        Boolean      @default(false)
-  eligibleLevelsJson     Json?        // e.g. ["500L"] or ["300L", "400L"]; empty/null = all levels in scope
-  maxEndorsementWinners  Int          @default(3)
-  canViewFinanceReadOnly Boolean      @default(false)
-  canPostPublicUpdates   Boolean      @default(true)
-  canPostOpportunities   Boolean      @default(false)
-  canManageWelfare       Boolean      @default(false)
-  canManageElections     Boolean      @default(false)
-  canPostInternal        Boolean      @default(true)
-  maxHolders             Int          @default(1)
-  sortOrder              Int          @default(0)
-  isActive               Boolean      @default(true)
+  dueForElection         Boolean                 @default(false)
+  isSelectionOpen        Boolean                 @default(false)
+  eligibleLevelsJson     Json? // e.g. ["500L"] or ["300L", "400L"]; empty/null = all levels in scope
+  maxEndorsementWinners  Int                     @default(3)
+  canViewFinanceReadOnly Boolean                 @default(false)
+  canPostPublicUpdates   Boolean                 @default(true)
+  canPostOpportunities   Boolean                 @default(false)
+  canManageWelfare       Boolean                 @default(false)
+  canManageElections     Boolean                 @default(false)
+  canPostInternal        Boolean                 @default(true)
+  maxHolders             Int                     @default(1)
+  sortOrder              Int                     @default(0)
+  isActive               Boolean                 @default(true)
   holders                SugOfficeHolder[]
   elections              SugElection[]
   endorsementNominees    SugEndorsementNominee[]
   endorsementVotes       SugEndorsementVote[]
-  createdAt              DateTime     @default(now())
-  updatedAt              DateTime     @updatedAt
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
 
   @@index([schoolId, tier, isActive])
   @@map("sug_role_configs")
@@ -2026,27 +2064,27 @@ model SugEndorsementVote {
 // ============================================================================
 
 model PaymentAccount {
-  id                     String           @id @default(uuid())
+  id                     String                @id @default(uuid())
   schoolId               String
-  school                 School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  school                 School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   accountName            String
   accountNumber          String
   bankName               String
   bankCode               String?
-  accountType            String           @default("CENTRAL_BURSARY") // CENTRAL_BURSARY | FACULTY_ACCOUNT | DEPARTMENTAL_ACCOUNT | OTHER
+  accountType            String                @default("CENTRAL_BURSARY") // CENTRAL_BURSARY | FACULTY_ACCOUNT | DEPARTMENTAL_ACCOUNT | OTHER
   unitId                 String?
-  unit                   AcademicUnit?    @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  unit                   AcademicUnit?         @relation(fields: [unitId], references: [id], onDelete: SetNull)
   departmentId           String?
-  department             Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  isDefault              Boolean          @default(false)
-  isActive               Boolean          @default(true)
+  department             Department?           @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  isDefault              Boolean               @default(false)
+  isActive               Boolean               @default(true)
   description            String?
   paystackSubaccountCode String?
   feeStructures          FeeStructure[]
   payments               FinancePayment[]
   reconciliationBatches  ReconciliationBatch[]
-  createdAt              DateTime         @default(now())
-  updatedAt              DateTime         @updatedAt
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
 
   @@index([schoolId, isActive])
   @@map("payment_accounts")
@@ -2069,7 +2107,7 @@ model FeeStructure {
   department          Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
   classId             String?
   class               SchoolClass?     @relation(fields: [classId], references: [id], onDelete: SetNull)
-  levelName           String?          // e.g. "100L", "200L", "ND 1", "JSS 1"
+  levelName           String? // e.g. "100L", "200L", "ND 1", "JSS 1"
   paymentAccountId    String?
   paymentAccount      PaymentAccount?  @relation(fields: [paymentAccountId], references: [id], onDelete: SetNull)
   dueDate             DateTime?
@@ -2275,8 +2313,8 @@ model FinancialAuditLog {
   actorId    String
   actor      User     @relation("ActorFinancialAudits", fields: [actorId], references: [id], onDelete: Cascade)
   actorRole  String
-  action     String   // FEE_STRUCTURE_CREATED | PAYMENT_RECORDED_CASH | PAYMENT_RECORDED_POS | TRANSFER_PROOF_APPROVED | TRANSFER_PROOF_REJECTED | INVOICE_WAIVED | BANK_RECONCILIATION_COMPLETED | ACCOUNT_CREATED
-  entityType String   // FeeStructure | StudentInvoice | FinancePayment | PaymentEvidence | ReconciliationBatch | PaymentAccount
+  action     String // FEE_STRUCTURE_CREATED | PAYMENT_RECORDED_CASH | PAYMENT_RECORDED_POS | TRANSFER_PROOF_APPROVED | TRANSFER_PROOF_REJECTED | INVOICE_WAIVED | BANK_RECONCILIATION_COMPLETED | ACCOUNT_CREATED
+  entityType String // FeeStructure | StudentInvoice | FinancePayment | PaymentEvidence | ReconciliationBatch | PaymentAccount
   entityId   String
   amountKobo Int?
   diffJson   Json?
@@ -2340,7 +2378,7 @@ model PromotionBatchEntry {
   toClassName        String?
   toLevel            String?
   toAcademicStatus   String         @default("ACTIVE")
-  decision           String         // PROMOTED | ON_TRIAL | REPEATED | GRADUATED
+  decision           String // PROMOTED | ON_TRIAL | REPEATED | GRADUATED
   annualAverage      Float?
   unpaidArrearsKobo  Int            @default(0)
   createdInvoiceIds  String[]       @default([])
@@ -2361,7 +2399,7 @@ model PromotionClassReview {
   schoolClass    SchoolClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
   reviewedById   String?
   reviewedBy     User?            @relation("PromotionClassReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
-  exceptionsJson Json?            // Map of studentId -> { decision, targetClassId?, note? }
+  exceptionsJson Json? // Map of studentId -> { decision, targetClassId?, note? }
   confirmedAt    DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
 
@@ -2375,37 +2413,37 @@ model PromotionClassReview {
 // ============================================================================
 
 model AcademicTournament {
-  id                       String                      @id @default(uuid())
-  code                     String                      @unique
+  id                       String                     @id @default(uuid())
+  code                     String                     @unique
   title                    String
   description              String?
   subjectArea              String
-  status                   String                      @default("REGISTRATION_OPEN") // DRAFT | REGISTRATION_OPEN | LIVE | COMPLETED | CANCELLED
-  targetInstitutionTypes   String[]                    @default([])
-  allowedDepartments       String[]                    @default([])
-  allowedLevels            String[]                    @default([])
-  allowIndependentLearners Boolean                     @default(false)
-  maxParticipantsPerSchool Int                         @default(3)
-  maxTotalParticipants     Int                         @default(100)
-  requireAdminApproval     Boolean                     @default(true)
-  questionCount            Int                         @default(8)
-  secondsPerQuestion       Int                         @default(20)
-  maxTabSwitchesAllowed    Int                         @default(2)
+  status                   String                     @default("REGISTRATION_OPEN") // DRAFT | REGISTRATION_OPEN | LIVE | COMPLETED | CANCELLED
+  targetInstitutionTypes   String[]                   @default([])
+  allowedDepartments       String[]                   @default([])
+  allowedLevels            String[]                   @default([])
+  allowIndependentLearners Boolean                    @default(false)
+  maxParticipantsPerSchool Int                        @default(3)
+  maxTotalParticipants     Int                        @default(100)
+  requireAdminApproval     Boolean                    @default(true)
+  questionCount            Int                        @default(8)
+  secondsPerQuestion       Int                        @default(20)
+  maxTabSwitchesAllowed    Int                        @default(2)
   prizePoolText            String?
-  xpRewardFirst            Int                         @default(500)
-  xpRewardSecond           Int                         @default(300)
-  xpRewardThird            Int                         @default(200)
+  xpRewardFirst            Int                        @default(500)
+  xpRewardSecond           Int                        @default(300)
+  xpRewardThird            Int                        @default(200)
   startsAt                 DateTime?
   endsAt                   DateTime?
   hostSchoolId             String?
-  hostSchool               School?                     @relation("TournamentHostSchool", fields: [hostSchoolId], references: [id], onDelete: SetNull)
+  hostSchool               School?                    @relation("TournamentHostSchool", fields: [hostSchoolId], references: [id], onDelete: SetNull)
   createdById              String
-  createdBy                User                        @relation("TournamentCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy                User                       @relation("TournamentCreator", fields: [createdById], references: [id], onDelete: Cascade)
   questions                TournamentQuestion[]
   entries                  TournamentEntry[]
   spectatorEvents          TournamentSpectatorEvent[]
-  createdAt                DateTime                    @default(now())
-  updatedAt                DateTime                    @updatedAt
+  createdAt                DateTime                   @default(now())
+  updatedAt                DateTime                   @updatedAt
 
   @@index([status, startsAt])
   @@map("academic_tournaments")

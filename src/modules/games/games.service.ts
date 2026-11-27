@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { PrismaService } from '../../database/prisma.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { GeneralGameContentService } from './general-game-content.service.js';
 import {
   MEMORY_CARD_LABELS,
   MemoryPair,
@@ -13,6 +14,7 @@ import {
   parseAiJson,
   validateMcqItems,
   validateMemoryPairs,
+  validateScrambleRounds,
 } from './solo-game-generators.js';
 import {
   BattleQuestion,
@@ -360,6 +362,7 @@ export class GamesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly openaiService: OpenAiService,
+    private readonly generalContent: GeneralGameContentService,
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
@@ -577,6 +580,16 @@ ${noteContext}`,
         }
       }
 
+      // "Play General" (or the note gave too little): AI pairs matched to the student's courses.
+      let generalLabel: string | undefined;
+      if (pairs.length < 4) {
+        const general = await this.generalContent.memoryPairs(userId, difficulty);
+        if (general.pairs.length >= 4) {
+          pairs = general.pairs;
+          generalLabel = general.label;
+        }
+      }
+      // Last resort only if the AI is unavailable.
       if (pairs.length < 4) {
         pairs = DEFAULT_MEMORY_PAIRS.map((p) => ({ prompt: p.term, match: p.definition, kind: 'TERM' as const }));
       }
@@ -593,7 +606,7 @@ ${noteContext}`,
       return {
         success: true,
         mode: 'MEMORY_MATCH',
-        noteTitle,
+        noteTitle: noteTitle || generalLabel,
         difficulty,
         totalPairs: chosenPairs.length,
         timeLimitSeconds,
@@ -617,7 +630,7 @@ ${noteContext}`,
               'You design fair, accurate word-guessing study games. You only use terms from the provided note and always reply with JSON only.',
             userPrompt: `Create ${roundCount + 2} "guess the concept" rounds from the note below (difficulty: ${difficulty}).
 
-Each ANSWER is ONE important word actually used in the note: ${minLen}-${maxLen} letters, A-Z only, no spaces.
+Each ANSWER is ONE important real word actually used in the note: ${minLen}-${maxLen} letters, A-Z only. No abbreviations and no joined-up phrases (bad: LINKEDLIST).
 For each round give:
 - "clue": a clear question that describes the concept WITHOUT using the word (max 18 words). It must be answerable from the note.
 - "hints": exactly 3 extra hints, from vague to very helpful, each about the concept's meaning, use or context (e.g. "Where is it used?", an example, a related idea). NEVER reveal letters, the letter count, or the word itself.
@@ -630,30 +643,10 @@ ${noteContext}`,
           });
           const parsed = parseAiJson(raw);
           const items: any[] = Array.isArray(parsed) ? parsed : parsed?.rounds || [];
-          const seen = new Set<string>();
-          rounds = items
-            .map((item, idx) => {
-              const word = String(item?.word || '').toUpperCase().replace(/[^A-Z]/g, '');
-              const leaks = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, '').includes(word);
-              const clue = String(item?.clue || item?.hint || '').trim().slice(0, 160);
-              const hints = (Array.isArray(item?.hints) ? item.hints : [])
-                .map((h: any) => String(h).trim().slice(0, 140))
-                .filter((h: string) => h && !leaks(h))
-                .slice(0, 3);
-              if (word.length < 4 || word.length > 14 || seen.has(word) || !clue || leaks(clue)) return null;
-              seen.add(word);
-              return {
-                id: `ai-scramble-${idx + 1}`,
-                word,
-                category: usableNote.title.slice(0, 30),
-                hint: clue,
-                clue,
-                hints,
-                difficulty: word.length > 9 ? 'HARD' : word.length > 6 ? 'MEDIUM' : 'EASY',
-                maxMistakes: 6,
-              } as ConceptScrambleRound;
-            })
-            .filter((r): r is ConceptScrambleRound => Boolean(r));
+          rounds = validateScrambleRounds(items, usableNote.title.slice(0, 30)).map((r) => ({
+            ...r,
+            category: usableNote.title.slice(0, 30),
+          }));
         } catch (err) {
           this.logger.warn(`Concept scramble AI generation failed: ${(err as Error).message}`);
         }
@@ -682,6 +675,15 @@ ${noteContext}`,
         }
       }
 
+      let generalScrambleLabel: string | undefined;
+      if (rounds.length < 3) {
+        const general = await this.generalContent.scrambleRounds(userId, difficulty);
+        if (general.rounds.length >= 3) {
+          rounds = general.rounds;
+          generalScrambleLabel = general.label;
+        }
+      }
+      // Last resort only if the AI is unavailable.
       if (rounds.length < 3) {
         rounds = DEFAULT_SCRAMBLE_WORDS.map((r) => ({
           ...r,
@@ -701,7 +703,7 @@ ${noteContext}`,
       return {
         success: true,
         mode: 'CONCEPT_SCRAMBLE',
-        noteTitle,
+        noteTitle: noteTitle || generalScrambleLabel,
         difficulty,
         totalRounds: selectedRounds.length,
         roundTimeSeconds,
@@ -1041,7 +1043,11 @@ ${noteContext}`,
   async generateBattleQuestions(
     noteId?: string,
     category?: string,
+    count = 5,
+    /** Whose courses to use for general (no-note) questions. */
+    userId?: string,
   ): Promise<BattleQuestion[]> {
+    const total = Math.max(3, Math.min(20, Math.round(count) || 5));
     if (noteId) {
       try {
         const note = await this.prisma.note.findUnique({
@@ -1050,9 +1056,9 @@ ${noteContext}`,
         });
 
         if (note && note.summary) {
-          const prompt = `Generate exactly 5 balanced multiple-choice questions for a 1v1 live academic battle based on this note:
+          const prompt = `Generate exactly ${total} balanced multiple-choice questions for a live academic quiz battle based on this note:
 Title: ${note.title}
-Content: ${(note.summary || '').slice(0, 3000)}
+Content: ${(note.summary || '').slice(0, total > 5 ? 6000 : 3000)}
 
 Return ONLY valid JSON matching this structure:
 [
@@ -1072,13 +1078,14 @@ Return ONLY valid JSON matching this structure:
               'You are an expert university professor creating competitive, fair, 4-choice academic quiz battle questions. Always return raw JSON only.',
             userPrompt: prompt,
             temperature: 0.6,
+            maxTokens: Math.min(4000, 260 * total + 200),
           });
 
           const cleanJson = (rawText || '[]').replace(/```json\n?|\n?```/g, '').trim();
           const parsed = JSON.parse(cleanJson);
 
-          if (Array.isArray(parsed) && parsed.length >= 3) {
-            return parsed.slice(0, 5).map((q: any, idx: number) => ({
+          if (Array.isArray(parsed) && parsed.length >= Math.min(3, total)) {
+            const fromNote = parsed.slice(0, total).map((q: any, idx: number) => ({
               id: q.id || `battle-ai-${idx + 1}`,
               question: String(q.question),
               options: Array.isArray(q.options)
@@ -1087,7 +1094,18 @@ Return ONLY valid JSON matching this structure:
               correctIndex: Number(q.correctIndex) || 0,
               explanation: String(q.explanation || ''),
               category: String(q.category || category || 'Academic Concept'),
-            }));
+            })).filter(
+              (q: BattleQuestion) =>
+                q.question.length > 3 &&
+                q.options.length === 4 &&
+                q.correctIndex >= 0 &&
+                q.correctIndex < 4,
+            );
+            if (fromNote.length >= total) return fromNote;
+            if (fromNote.length >= 3) {
+              const topUp = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]).slice(0, total - fromNote.length);
+              return [...fromNote, ...topUp];
+            }
           }
         }
       } catch (err) {
@@ -1095,9 +1113,11 @@ Return ONLY valid JSON matching this structure:
       }
     }
 
-    // Default high-yield academic pool
+    // General: AI questions matched to the host's courses (cached pool), then the fixed pool as a last resort.
+    const general = await this.generalContent.battleQuestions(userId, total).catch(() => [] as BattleQuestion[]);
+    if (general.length >= total) return general;
     const shuffled = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]);
-    return shuffled.slice(0, 5);
+    return [...general, ...shuffled].slice(0, total);
   }
 
   /**
@@ -1136,7 +1156,7 @@ Return ONLY valid JSON matching this structure:
       attempts++;
     }
 
-    const questions = await this.generateBattleQuestions(dto.noteId, dto.category);
+    const questions = await this.generateBattleQuestions(dto.noteId, dto.category, 5, hostUserId);
 
     const match = await this.prisma.gameMatch.create({
       data: {

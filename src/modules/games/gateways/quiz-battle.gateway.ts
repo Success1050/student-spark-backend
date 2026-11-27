@@ -109,7 +109,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       payload.userName,
       payload.avatarUrl,
     );
-    const questions = await this.gamesService.generateBattleQuestions(payload.noteId);
+    const questions = await this.gamesService.generateBattleQuestions(payload.noteId, undefined, 5, payload.userId);
 
     let pin = payload.roomPin || 'SPK-' + Math.floor(1000 + Math.random() * 9000);
     pin = pin.trim().toUpperCase();
@@ -242,7 +242,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       );
 
       const pin = 'SPK-' + Math.floor(1000 + Math.random() * 9000);
-      const questions = await this.gamesService.generateBattleQuestions();
+      const questions = await this.gamesService.generateBattleQuestions(undefined, undefined, 5, payload.userId);
 
       const room: ActiveBattleRoom = {
         matchId: 'quick-' + Date.now(),
@@ -303,7 +303,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
 
         // Spawn simulated AI Scholar opponent
         const pin = 'SPK-' + Math.floor(1000 + Math.random() * 9000);
-        const questions = await this.gamesService.generateBattleQuestions();
+        const questions = await this.gamesService.generateBattleQuestions(undefined, undefined, 5, payload.userId);
 
         const room: ActiveBattleRoom = {
           matchId: 'ai-duel-' + Date.now(),

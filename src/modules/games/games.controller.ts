@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { GamesService } from './games.service.js';
 import { GameHintsService } from './game-hints.service.js';
+import { GroupBattleService } from './group-battle.service.js';
 import {
   CreateBattleDto,
   GenerateSoloGameDto,
@@ -22,7 +23,14 @@ export class GamesController {
   constructor(
     private readonly gamesService: GamesService,
     private readonly hintsService: GameHintsService,
+    private readonly groupBattleService: GroupBattleService,
   ) {}
+
+  /** Can this user host / join live group battles, and how big can their room be? */
+  @Get('group/policy')
+  getGroupBattlePolicy(@UserId() userId: string) {
+    return this.groupBattleService.getPolicy(userId);
+  }
 
   @Get('hints/wallet')
   getHintWallet(@UserId() userId: string) {

@@ -74,6 +74,13 @@ export class SuperAdminSettingsService {
       'paystackConvenienceFeeKobo',
       'aiResearchIntervalHours',
       'largeNotePageThreshold',
+      'groupBattleMinPlayers',
+      'groupBattleMaxPlayers',
+      'groupBattleDailyHosts',
+      'groupBattleDailyPlays',
+      'groupBattleFreeDailyHosts',
+      'groupBattleFreeDailyPlays',
+      'groupBattleFreeMaxPlayers',
     ];
     for (const f of numFields) {
       if (dto[f] !== undefined && !Number.isNaN(Number(dto[f]))) {
@@ -116,6 +123,10 @@ export class SuperAdminSettingsService {
       'enforceIndependentSubscriptions',
       'requireSubscriptionForLargeNotes',
       'requireSubscriptionForOcr',
+      'groupBattleEnabled',
+      'groupBattleTieToSubscription',
+      'groupBattleFreeCanHost',
+      'groupBattleJoinRequiresSubscription',
     ];
     for (const f of boolFields) {
       if (dto[f] !== undefined) {
@@ -136,6 +147,35 @@ export class SuperAdminSettingsService {
         throw new BadRequestException('largeNotePageThreshold must be between 1 and 5000 pages');
       }
       updateData.largeNotePageThreshold = n;
+    }
+
+    const intRange = (key: string, min: number, max: number, label: string) => {
+      if (updateData[key] === undefined) return;
+      const n = Math.round(Number(updateData[key]));
+      if (!Number.isFinite(n) || n < min || n > max) {
+        throw new BadRequestException(`${label} must be between ${min} and ${max}`);
+      }
+      updateData[key] = n;
+    };
+    intRange('groupBattleMinPlayers', 2, 100, 'Minimum players to start');
+    intRange('groupBattleMaxPlayers', 2, 100, 'Max players (standard)');
+    intRange('groupBattleFreeMaxPlayers', 2, 100, 'Max players (free plan)');
+    intRange('groupBattleDailyHosts', 0, 1000, 'Games hosted per day (standard)');
+    intRange('groupBattleDailyPlays', 0, 1000, 'Games played per day (standard)');
+    intRange('groupBattleFreeDailyHosts', 0, 1000, 'Games hosted per day (free plan)');
+    intRange('groupBattleFreeDailyPlays', 0, 1000, 'Games played per day (free plan)');
+    const roomKeys = ['groupBattleMinPlayers', 'groupBattleMaxPlayers', 'groupBattleFreeMaxPlayers'];
+    if (roomKeys.some((k) => updateData[k] !== undefined)) {
+      const current = await this.prisma.platformConfig.findUnique({
+        where: { key: 'GLOBAL' },
+        select: { groupBattleMinPlayers: true, groupBattleMaxPlayers: true, groupBattleFreeMaxPlayers: true },
+      });
+      const minP = updateData.groupBattleMinPlayers ?? current?.groupBattleMinPlayers ?? 2;
+      const maxP = updateData.groupBattleMaxPlayers ?? current?.groupBattleMaxPlayers ?? 20;
+      const freeMaxP = updateData.groupBattleFreeMaxPlayers ?? current?.groupBattleFreeMaxPlayers ?? 4;
+      if (minP > maxP) throw new BadRequestException('Minimum players cannot be more than the standard max players');
+      if (freeMaxP > maxP) throw new BadRequestException('Free-plan rooms cannot be bigger than standard rooms');
+      if (minP > freeMaxP) throw new BadRequestException('Minimum players cannot be more than the free-plan max players');
     }
 
     const saved = await this.prisma.platformConfig.upsert({

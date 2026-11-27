@@ -1,4 +1,4 @@
-import type { SpeedMathQuestion } from './dto/games.dto.js';
+import type { BattleQuestion, ConceptScrambleRound, SpeedMathQuestion } from './dto/games.dto.js';
 
 /**
  * Pure helpers for the solo Arcade games: note context building, AI-output parsing /
@@ -359,6 +359,69 @@ export function validateMcqItems(items: any[], category: string): SpeedMathQuest
       options: shuffled,
       correctIndex: shuffled.indexOf(answer),
       category: String(item?.category || category).slice(0, 30),
+    });
+  }
+  return out;
+}
+
+/**
+ * Validates AI "guess the concept" rounds: one A-Z word, a question-style clue and up to 3
+ * hints, none of which may contain the word itself.
+ */
+export function validateScrambleRounds(
+  items: any[],
+  category: string,
+  idPrefix = 'ai-scramble',
+): ConceptScrambleRound[] {
+  const seen = new Set<string>();
+  const out: ConceptScrambleRound[] = [];
+  for (const item of items || []) {
+    const word = String(item?.word || '').toUpperCase().replace(/[^A-Z]/g, '');
+    const leaks = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, '').includes(word);
+    const clue = String(item?.clue || item?.hint || '').trim().slice(0, 160);
+    const hints = (Array.isArray(item?.hints) ? item.hints : [])
+      .map((h: any) => String(h).trim().slice(0, 140))
+      .filter((h: string) => h && !leaks(h))
+      .slice(0, 3);
+    if (word.length < 4 || word.length > 14 || seen.has(word) || !clue || leaks(clue)) continue;
+    seen.add(word);
+    out.push({
+      id: `${idPrefix}-${out.length + 1}`,
+      word,
+      category: String(item?.category || category).slice(0, 30),
+      hint: clue,
+      clue,
+      hints,
+      difficulty: word.length > 9 ? 'HARD' : word.length > 6 ? 'MEDIUM' : 'EASY',
+      maxMistakes: 6,
+    });
+  }
+  return out;
+}
+
+/** Validates AI multiple-choice battle questions (4 distinct options, answer re-shuffled). */
+export function validateBattleItems(items: any[], category: string, idPrefix = 'battle-ai'): BattleQuestion[] {
+  const out: BattleQuestion[] = [];
+  const seen = new Set<string>();
+  for (const item of items || []) {
+    const question = String(item?.question || '').trim().slice(0, 220);
+    const options = Array.isArray(item?.options)
+      ? item.options.map((o: any) => String(o).trim().slice(0, 90)).filter(Boolean)
+      : [];
+    const correctIndex = Number(item?.correctIndex);
+    if (!question || seen.has(question.toLowerCase())) continue;
+    if (options.length !== 4 || new Set(options.map((o: string) => o.toLowerCase())).size !== 4) continue;
+    if (!Number.isInteger(correctIndex) || correctIndex < 0 || correctIndex > 3) continue;
+    seen.add(question.toLowerCase());
+    const answer = options[correctIndex];
+    const shuffled = shuffle(options as string[]);
+    out.push({
+      id: `${idPrefix}-${out.length + 1}-${Date.now() % 100000}`,
+      question,
+      options: shuffled,
+      correctIndex: shuffled.indexOf(answer),
+      explanation: String(item?.explanation || '').trim().slice(0, 220),
+      category: String(item?.category || category).slice(0, 40),
     });
   }
   return out;
