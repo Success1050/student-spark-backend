@@ -1178,15 +1178,26 @@ export class CommunitiesService {
     const [participantAId, participantBId] =
       userId < recipientId ? [userId, recipientId] : [recipientId, userId];
 
-    const conversation = await this.prisma.directConversation.upsert({
-      where: { participantAId_participantBId: { participantAId, participantBId } },
-      update: {},
-      create: { participantAId, participantBId },
-      include: {
-        participantA: { select: SENDER_SELECT },
-        participantB: { select: SENDER_SELECT },
-      },
-    });
+    // Find-or-create that survives two taps / two devices racing: if both try to create,
+    // the loser hits the unique (A,B) constraint and simply reads the winner's row.
+    const where = { participantAId_participantBId: { participantAId, participantBId } };
+    const include = {
+      participantA: { select: SENDER_SELECT },
+      participantB: { select: SENDER_SELECT },
+    };
+    let conversation = await this.prisma.directConversation.findUnique({ where, include });
+    if (!conversation) {
+      try {
+        conversation = await this.prisma.directConversation.create({
+          data: { participantAId, participantBId },
+          include,
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
+        conversation = await this.prisma.directConversation.findUnique({ where, include });
+        if (!conversation) throw err;
+      }
+    }
 
     const peer =
       conversation.participantAId === userId ? conversation.participantB : conversation.participantA;
