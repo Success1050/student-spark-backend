@@ -10,6 +10,16 @@ export class GenerateSoloGameDto {
   noteId?: string;
   courseCode?: string;
   difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
+  /** Memory Match: number of pairs (4-8). */
+  pairCount?: number;
+  /** Concept Scramble: number of rounds (3-10). */
+  rounds?: number;
+  /** Speed Math: number of questions (10-40). */
+  questionCount?: number;
+  /** Whole game (Memory Match / Speed Math) or per round (Concept Scramble), in seconds. */
+  timeLimitSeconds?: number;
+  /** Speed Math topics: ARITHMETIC, PERCENTAGES, FRACTIONS, ALGEBRA, POWERS_ROOTS, GEOMETRY, NOTE. */
+  topics?: string[];
 }
 
 export class SubmitSoloScoreDto {
@@ -26,6 +36,8 @@ export interface MemoryMatchCard {
   pairId: string;
   type: 'TERM' | 'DEFINITION';
   content: string;
+  /** Small caption shown on the card, e.g. "Question" / "Answer". */
+  label?: string;
 }
 
 export interface ConceptScrambleRound {
@@ -33,6 +45,10 @@ export interface ConceptScrambleRound {
   word: string;
   category: string;
   hint: string;
+  /** Main question-style clue shown for the round. */
+  clue?: string;
+  /** Up to 3 extra question-based hints (never letters). */
+  hints?: string[];
   difficulty: 'EASY' | 'MEDIUM' | 'HARD';
   maxMistakes: number;
 }

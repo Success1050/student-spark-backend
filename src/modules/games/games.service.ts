@@ -1,7 +1,19 @@
-import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  MEMORY_CARD_LABELS,
+  MemoryPair,
+  SPEED_MATH_TOPICS,
+  buildNoteContext,
+  clampInt,
+  generateSpeedMathQuestions,
+  normalizeDifficulty,
+  parseAiJson,
+  validateMcqItems,
+  validateMemoryPairs,
+} from './solo-game-generators.js';
 import {
   BattleQuestion,
   ConceptScrambleRound,
@@ -132,80 +144,6 @@ const DEFAULT_SCRAMBLE_WORDS: ConceptScrambleRound[] = [
     maxMistakes: 6,
   },
 ];
-
-function generateDynamicMathQuestions(): SpeedMathQuestion[] {
-  const questions: SpeedMathQuestion[] = [];
-  let idCounter = 1;
-
-  // 1. Multiplication blitz
-  for (let i = 0; i < 8; i++) {
-    const a = Math.floor(Math.random() * 14) + 6;
-    const b = Math.floor(Math.random() * 12) + 3;
-    const ans = a * b;
-    const distractors = new Set<number>();
-    distractors.add(ans + a);
-    distractors.add(ans - b);
-    distractors.add(ans + (Math.random() > 0.5 ? 4 : -4));
-    distractors.delete(ans);
-    const options = shuffleArray([
-      String(ans),
-      ...Array.from(distractors).slice(0, 3).map(String),
-    ]);
-    questions.push({
-      id: `math-${idCounter++}`,
-      question: `${a} × ${b} = ?`,
-      options,
-      correctIndex: options.indexOf(String(ans)),
-      category: 'Mental Arithmetic',
-    });
-  }
-
-  // 2. Square roots & Powers
-  const powers = [
-    { q: '2⁶ = ?', ans: 64, d: [32, 128, 48] },
-    { q: '√225 = ?', ans: 15, d: [13, 25, 17] },
-    { q: '3⁴ = ?', ans: 81, d: [27, 243, 64] },
-    { q: '√196 = ?', ans: 14, d: [16, 12, 18] },
-    { q: '5³ - 25 = ?', ans: 100, d: [125, 75, 150] },
-    { q: '√289 = ?', ans: 17, d: [19, 13, 21] },
-    { q: '4³ + 16 = ?', ans: 80, d: [64, 48, 96] },
-    { q: '√169 + 7 = ?', ans: 20, d: [13, 26, 19] },
-  ];
-  for (const p of powers) {
-    const options = shuffleArray([String(p.ans), ...p.d.map(String)]);
-    questions.push({
-      id: `math-${idCounter++}`,
-      question: p.q,
-      options,
-      correctIndex: options.indexOf(String(p.ans)),
-      category: 'Powers & Roots',
-    });
-  }
-
-  // 3. Percentages & Pre-algebra
-  const preAlgebra = [
-    { q: '15% of 200 = ?', ans: 30, d: [20, 25, 35] },
-    { q: '25% of 360 = ?', ans: 90, d: [80, 100, 120] },
-    { q: 'If 3x + 9 = 24, x = ?', ans: 5, d: [3, 7, 4] },
-    { q: 'If 2y - 8 = 16, y = ?', ans: 12, d: [10, 14, 8] },
-    { q: 'Derivative of f(x) = 4x² at x = 3 is ?', ans: 24, d: [12, 36, 18] },
-    { q: 'Slope of line y = 7x - 12 is ?', ans: 7, d: [-7, 12, -12] },
-    { q: 'Area of triangle: base = 12, height = 6', ans: 36, d: [72, 24, 48] },
-    { q: '70% of 140 = ?', ans: 98, d: [88, 108, 94] },
-  ];
-  for (const pa of preAlgebra) {
-    const options = shuffleArray([String(pa.ans), ...pa.d.map(String)]);
-    questions.push({
-      id: `math-${idCounter++}`,
-      question: pa.q,
-      options,
-      correctIndex: options.indexOf(String(pa.ans)),
-      category: 'Formulas & Algebra',
-    });
-  }
-
-  return shuffleArray(questions);
-}
 
 export const SCHOLAR_LADDER_TIERS: ScholarLadderTier[] = [
   { level: 1, title: 'Novice Scholar', minXp: 0, maxXp: 49, badge: '📖', perk: 'Arcade Solo Mode', isUnlocked: true, isCurrent: false },
@@ -417,6 +355,8 @@ export function calculateRank(xp: number): {
 
 @Injectable()
 export class GamesService {
+  private readonly logger = new Logger(GamesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly openaiService: OpenAiService,
@@ -569,202 +509,259 @@ export class GamesService {
   }
 
   /**
-   * Generates questions and decks for solo brain games
+   * Generates questions and decks for solo brain games, honouring the player's settings.
    */
   async generateSoloGame(userId: string, dto: GenerateSoloGameDto) {
-    if (dto.mode === 'MEMORY_MATCH') {
-      let candidatePairs = [...DEFAULT_MEMORY_PAIRS];
-      let noteTitle: string | undefined;
-
-      // Extract from note if noteId provided
-      if (dto.noteId) {
-        const note = await this.prisma.note.findUnique({
+    const difficulty = normalizeDifficulty(dto.difficulty);
+    const note = dto.noteId
+      ? await this.prisma.note.findUnique({
           where: { id: dto.noteId },
-          select: { title: true, listsOfTopic: true, summary: true },
-        });
+          select: { id: true, title: true, listsOfTopic: true, summary: true, userId: true, schoolId: true, classId: true },
+        })
+      : null;
+    // Only your own notes, or class notes shared within your school, can become games.
+    let usableNote = note && note.userId === userId ? note : null;
+    if (note && !usableNote && note.schoolId && userId) {
+      const player = await this.prisma.user.findUnique({ where: { id: userId }, select: { schoolId: true } });
+      if (player?.schoolId && player.schoolId === note.schoolId) usableNote = note;
+    }
+    const noteTitle = usableNote?.title;
+    const noteContext = usableNote ? buildNoteContext(usableNote) : '';
 
-        if (note) {
-          noteTitle = note.title;
+    if (dto.mode === 'MEMORY_MATCH') {
+      const pairCount = clampInt(dto.pairCount, 4, 8, 6);
+      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 45, 300, pairCount * 15);
+      let pairs: MemoryPair[] = [];
 
-          // 1. Try Dynamic AI Extraction for fresh, non-repetitive pairs
-          try {
-            const rawContent = `${note.title}. Summary: ${note.summary}. Topics: ${
-              Array.isArray(note.listsOfTopic)
-                ? (note.listsOfTopic as any[])
-                    .map((t) => `${t.topic}: ${t.explanation || ''}`)
-                    .join('; ')
-                : ''
-            }`.substring(0, 3000);
+      if (usableNote) {
+        try {
+          const raw = await this.openaiService.chatCompletion({
+            taskType: 'QUIZ',
+            temperature: 0.5,
+            maxTokens: 900,
+            systemPrompt:
+              'You design fair, accurate study games for students. You only use facts stated in the provided note and always reply with JSON only.',
+            userPrompt: `Create ${pairCount + 2} "match the pair" cards from the note below (difficulty: ${difficulty}).
 
-            const aiPrompt = `Generate 6 unique, educational flashcard pairs for a memory match game based on this study note:
-"${rawContent}"
+Each pair has a PROMPT card and a MATCH card that a student must connect.
+RULES
+- Use only facts actually stated in the note. Never invent facts.
+- Each MATCH must answer ONLY its own PROMPT and clearly not fit any other prompt in the set.
+- PROMPT: a key term, concept, name, formula, or a short question (max 7 words).
+- MATCH: its definition, meaning, value or answer (max 14 words). Do not repeat the prompt's words.
+- NEVER pair a generic category label with one example (bad: "Education Degree" -> "BSc in Software Engineering"; bad: "Skills" -> "Figma").
+- If the note is not academic (e.g. a CV, letter or report), use clear QUESTION -> ANSWER pairs instead (good: "Which degree did George earn?" -> "BSc Software Engineering").
+- EASY: core ideas. MEDIUM: important details. HARD: finer details, numbers and distinctions.
+- "kind" is "TERM" (term -> meaning), "QUESTION" (question -> answer) or "FORMULA" (formula -> what it calculates).
 
-Respond ONLY with a valid JSON array of 6 objects, with no markdown code blocks:
-[
-  { "term": "Short Key Term (< 30 chars)", "definition": "Clear concise explanation (< 90 chars)" }
-]`;
+Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}
 
-            const aiResp = await this.openaiService.chatCompletion({
-              taskType: 'QUIZ',
-              userPrompt: aiPrompt,
-              temperature: 0.7,
-              maxTokens: 500,
-            });
+NOTE:
+${noteContext}`,
+          });
+          const parsed = parseAiJson(raw);
+          pairs = validateMemoryPairs(Array.isArray(parsed) ? parsed : parsed?.pairs);
+        } catch (err) {
+          this.logger.warn(`Memory match AI generation failed: ${(err as Error).message}`);
+        }
 
-            const parsed = JSON.parse(
-              aiResp.replace(/```json/g, '').replace(/```/g, '').trim(),
-            );
-            if (Array.isArray(parsed) && parsed.length >= 4) {
-              candidatePairs = parsed.map((p) => ({
-                term: String(p.term).slice(0, 35),
-                definition: String(p.definition).slice(0, 100),
-              }));
-            }
-          } catch {
-            // Procedural fallback from listsOfTopic
-            const notePairs: Array<{ term: string; definition: string }> = [];
-            if (Array.isArray(note.listsOfTopic)) {
-              for (const item of note.listsOfTopic as any[]) {
-                if (item?.topic && item?.explanation) {
-                  notePairs.push({
-                    term: String(item.topic).slice(0, 40),
-                    definition: String(item.explanation).slice(0, 110),
-                  });
-                }
-              }
-            }
-            if (notePairs.length >= 4) {
-              candidatePairs = notePairs;
-            }
-          }
+        // Fallback: the note's own topics (topic -> first sentence of its explanation).
+        if (pairs.length < 4 && Array.isArray(usableNote.listsOfTopic)) {
+          pairs = validateMemoryPairs(
+            (usableNote.listsOfTopic as any[]).map((t) => ({
+              prompt: t?.topic,
+              match: String(t?.explanation || '').replace(/[*_`#]/g, '').split(/(?<=[.!?])\s/)[0],
+              kind: 'TERM',
+            })),
+          );
         }
       }
 
-      // Select 6 pairs (12 cards) for a balanced mobile grid
-      const chosenPairs = shuffleArray(candidatePairs).slice(0, 6);
-      const cards: MemoryMatchCard[] = [];
+      if (pairs.length < 4) {
+        pairs = DEFAULT_MEMORY_PAIRS.map((p) => ({ prompt: p.term, match: p.definition, kind: 'TERM' as const }));
+      }
 
+      const chosenPairs = shuffleArray(pairs).slice(0, pairCount);
+      const cards: MemoryMatchCard[] = [];
       chosenPairs.forEach((pair, idx) => {
         const pairId = `pair-${idx + 1}`;
-        cards.push({
-          id: `card-${idx + 1}-term`,
-          pairId,
-          type: 'TERM',
-          content: pair.term,
-        });
-        cards.push({
-          id: `card-${idx + 1}-def`,
-          pairId,
-          type: 'DEFINITION',
-          content: pair.definition,
-        });
+        const labels = MEMORY_CARD_LABELS[pair.kind];
+        cards.push({ id: `card-${idx + 1}-term`, pairId, type: 'TERM', content: pair.prompt, label: labels.prompt });
+        cards.push({ id: `card-${idx + 1}-def`, pairId, type: 'DEFINITION', content: pair.match, label: labels.match });
       });
 
       return {
         success: true,
         mode: 'MEMORY_MATCH',
         noteTitle,
+        difficulty,
         totalPairs: chosenPairs.length,
-        timeLimitSeconds: 90,
+        timeLimitSeconds,
         cards: shuffleArray(cards),
       };
     }
 
     if (dto.mode === 'CONCEPT_SCRAMBLE') {
-      let scrambleBank = [...DEFAULT_SCRAMBLE_WORDS];
-      let noteTitle: string | undefined;
+      const roundCount = clampInt(dto.rounds, 3, 10, 5);
+      const roundTimeSeconds = clampInt(dto.timeLimitSeconds, 30, 180, difficulty === 'HARD' ? 60 : 80);
+      const [minLen, maxLen] = difficulty === 'EASY' ? [4, 7] : difficulty === 'HARD' ? [7, 12] : [5, 10];
+      let rounds: ConceptScrambleRound[] = [];
 
-      if (dto.noteId) {
-        const note = await this.prisma.note.findUnique({
-          where: { id: dto.noteId },
-          select: { title: true, listsOfTopic: true, summary: true },
-        });
-        if (note) {
-          noteTitle = note.title;
+      if (usableNote) {
+        try {
+          const raw = await this.openaiService.chatCompletion({
+            taskType: 'QUIZ',
+            temperature: 0.6,
+            maxTokens: 1200,
+            systemPrompt:
+              'You design fair, accurate word-guessing study games. You only use terms from the provided note and always reply with JSON only.',
+            userPrompt: `Create ${roundCount + 2} "guess the concept" rounds from the note below (difficulty: ${difficulty}).
 
-          // Try Dynamic AI Concept Scramble Generation
-          try {
-            const rawContent = `${note.title}. Summary: ${note.summary}. Topics: ${
-              Array.isArray(note.listsOfTopic)
-                ? (note.listsOfTopic as any[])
-                    .map((t) => `${t.topic}: ${t.explanation || ''}`)
-                    .join('; ')
-                : ''
-            }`.substring(0, 3000);
+Each ANSWER is ONE important word actually used in the note: ${minLen}-${maxLen} letters, A-Z only, no spaces.
+For each round give:
+- "clue": a clear question that describes the concept WITHOUT using the word (max 18 words). It must be answerable from the note.
+- "hints": exactly 3 extra hints, from vague to very helpful, each about the concept's meaning, use or context (e.g. "Where is it used?", an example, a related idea). NEVER reveal letters, the letter count, or the word itself.
+If the note is not academic (e.g. a CV), use key words from it (skills, tools, roles, places).
 
-            const aiPrompt = `Generate 5 single-word academic concepts (length 4 to 12 uppercase letters only, no spaces or hyphens) with witty educational hints based on this note:
-"${rawContent}"
+Reply ONLY with JSON: {"rounds":[{"word":"PROTOTYPE","clue":"...","hints":["...","...","..."]}]}
 
-Respond ONLY with a valid JSON array of 5 objects, no markdown:
-[
-  { "word": "ALGORITHM", "category": "${note.title.slice(0, 25)}", "hint": "A step-by-step mathematical recipe", "difficulty": "MEDIUM" }
-]`;
-
-            const aiResp = await this.openaiService.chatCompletion({
-              taskType: 'QUIZ',
-              userPrompt: aiPrompt,
-              temperature: 0.7,
-              maxTokens: 500,
-            });
-
-            const parsed = JSON.parse(
-              aiResp.replace(/```json/g, '').replace(/```/g, '').trim(),
-            );
-            if (Array.isArray(parsed) && parsed.length >= 3) {
-              scrambleBank = parsed.map((item, idx) => ({
+NOTE:
+${noteContext}`,
+          });
+          const parsed = parseAiJson(raw);
+          const items: any[] = Array.isArray(parsed) ? parsed : parsed?.rounds || [];
+          const seen = new Set<string>();
+          rounds = items
+            .map((item, idx) => {
+              const word = String(item?.word || '').toUpperCase().replace(/[^A-Z]/g, '');
+              const leaks = (text: string) => text.toUpperCase().replace(/[^A-Z]/g, '').includes(word);
+              const clue = String(item?.clue || item?.hint || '').trim().slice(0, 160);
+              const hints = (Array.isArray(item?.hints) ? item.hints : [])
+                .map((h: any) => String(h).trim().slice(0, 140))
+                .filter((h: string) => h && !leaks(h))
+                .slice(0, 3);
+              if (word.length < 4 || word.length > 14 || seen.has(word) || !clue || leaks(clue)) return null;
+              seen.add(word);
+              return {
                 id: `ai-scramble-${idx + 1}`,
-                word: String(item.word).toUpperCase().replace(/[^A-Z]/g, ''),
-                category: String(item.category || note.title).slice(0, 30),
-                hint: String(item.hint).slice(0, 110),
-                difficulty: item.difficulty || 'MEDIUM',
+                word,
+                category: usableNote.title.slice(0, 30),
+                hint: clue,
+                clue,
+                hints,
+                difficulty: word.length > 9 ? 'HARD' : word.length > 6 ? 'MEDIUM' : 'EASY',
                 maxMistakes: 6,
-              }));
-            }
-          } catch {
-            // Procedural fallback
-            if (Array.isArray(note.listsOfTopic)) {
-              const extracted: ConceptScrambleRound[] = [];
-              for (let i = 0; i < (note.listsOfTopic as any[]).length; i++) {
-                const t = (note.listsOfTopic as any[])[i];
-                const cleanWord = String(t?.topic || '')
-                  .toUpperCase()
-                  .replace(/[^A-Z]/g, '');
-                if (cleanWord.length >= 4 && cleanWord.length <= 14) {
-                  extracted.push({
-                    id: `scramble-note-${i + 1}`,
-                    word: cleanWord,
-                    category: note.title,
-                    hint: String(t?.explanation || 'Core note concept').slice(0, 110),
-                    difficulty: cleanWord.length > 9 ? 'HARD' : 'MEDIUM',
-                    maxMistakes: 6,
-                  });
-                }
-              }
-              if (extracted.length >= 3) {
-                scrambleBank = extracted;
-              }
-            }
-          }
+              } as ConceptScrambleRound;
+            })
+            .filter((r): r is ConceptScrambleRound => Boolean(r));
+        } catch (err) {
+          this.logger.warn(`Concept scramble AI generation failed: ${(err as Error).message}`);
+        }
+
+        if (rounds.length < 3 && Array.isArray(usableNote.listsOfTopic)) {
+          rounds = (usableNote.listsOfTopic as any[])
+            .map((t, i) => {
+              const word = String(t?.topic || '').toUpperCase().replace(/[^A-Z]/g, '');
+              const sentences = String(t?.explanation || '')
+                .replace(/[*_`#]/g, '')
+                .split(/(?<=[.!?])\s/)
+                .filter((s) => s && !s.toUpperCase().replace(/[^A-Z]/g, '').includes(word));
+              if (word.length < 4 || word.length > 14 || sentences.length === 0) return null;
+              return {
+                id: `scramble-note-${i + 1}`,
+                word,
+                category: usableNote.title.slice(0, 30),
+                hint: sentences[0].slice(0, 160),
+                clue: sentences[0].slice(0, 160),
+                hints: sentences.slice(1, 4).map((s) => s.slice(0, 140)),
+                difficulty: word.length > 9 ? 'HARD' : 'MEDIUM',
+                maxMistakes: 6,
+              } as ConceptScrambleRound;
+            })
+            .filter((r): r is ConceptScrambleRound => Boolean(r));
         }
       }
 
-      const selectedRounds = shuffleArray(scrambleBank).slice(0, 5);
+      if (rounds.length < 3) {
+        rounds = DEFAULT_SCRAMBLE_WORDS.map((r) => ({
+          ...r,
+          clue: r.hint,
+          hints: [`Subject area: ${r.category}.`, `Difficulty: ${r.difficulty.toLowerCase()}.`],
+        }));
+      }
+
+      // Every round gets up to 3 question-style hints (pad with the subject if the AI gave fewer).
+      const selectedRounds = shuffleArray(rounds)
+        .slice(0, roundCount)
+        .map((r) => ({
+          ...r,
+          hints: (r.hints && r.hints.length > 0 ? r.hints : [`It is a key idea in ${r.category}.`]).slice(0, 3),
+        }));
 
       return {
         success: true,
         mode: 'CONCEPT_SCRAMBLE',
         noteTitle,
+        difficulty,
         totalRounds: selectedRounds.length,
+        roundTimeSeconds,
         rounds: selectedRounds,
       };
     }
 
     if (dto.mode === 'SPEED_MATH') {
-      const questions = generateDynamicMathQuestions().slice(0, 25);
+      const questionCount = clampInt(dto.questionCount, 10, 40, 20);
+      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 30, 300, 60);
+      const requested = Array.isArray(dto.topics) ? dto.topics.map((t) => String(t).toUpperCase()) : [];
+      const proceduralTopics = SPEED_MATH_TOPICS.filter((t) => requested.includes(t));
+      const wantsNote = requested.includes('NOTE') && Boolean(usableNote);
+
+      let noteQuestions: SpeedMathQuestion[] = [];
+      if (wantsNote && usableNote) {
+        const target = proceduralTopics.length > 0 ? Math.ceil(questionCount / 2) : questionCount;
+        try {
+          const raw = await this.openaiService.chatCompletion({
+            taskType: 'QUIZ',
+            temperature: 0.5,
+            maxTokens: 1500,
+            systemPrompt:
+              'You write quick, accurate calculation and formula questions for students. Double-check every answer. Reply with JSON only.',
+            userPrompt: `Write up to ${target} quick multiple-choice questions (difficulty: ${difficulty}) based on the formulas, numbers, rules and calculations in the note below. Each must be solvable mentally in under 15 seconds.
+If the note has no formulas or numbers, write quick recall questions about its key facts instead.
+Each question: max 90 characters; exactly 4 short options (max 25 chars each); one correct answer.
+
+Reply ONLY with JSON: {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"category":"Short topic"}]}
+
+NOTE:
+${noteContext}`,
+          });
+          const parsed = parseAiJson(raw);
+          noteQuestions = validateMcqItems(
+            Array.isArray(parsed) ? parsed : parsed?.questions,
+            usableNote.title.slice(0, 24),
+          ).slice(0, target);
+        } catch (err) {
+          this.logger.warn(`Speed math note questions failed: ${(err as Error).message}`);
+        }
+      }
+
+      const remaining = questionCount - noteQuestions.length;
+      const procedural =
+        remaining > 0
+          ? generateSpeedMathQuestions(
+              proceduralTopics.length > 0 || !wantsNote ? proceduralTopics : [...SPEED_MATH_TOPICS],
+              difficulty,
+              remaining,
+            )
+          : [];
+      const questions = shuffleArray([...noteQuestions, ...procedural]);
+
       return {
         success: true,
         mode: 'SPEED_MATH',
-        timeLimitSeconds: 60,
+        noteTitle: wantsNote ? noteTitle : undefined,
+        difficulty,
+        timeLimitSeconds,
         totalQuestions: questions.length,
         questions,
       };

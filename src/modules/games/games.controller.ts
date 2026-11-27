@@ -7,6 +7,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { GamesService } from './games.service.js';
+import { GameHintsService } from './game-hints.service.js';
 import {
   CreateBattleDto,
   GenerateSoloGameDto,
@@ -18,7 +19,28 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 
 @Controller(['games', 'api/games'])
 export class GamesController {
-  constructor(private readonly gamesService: GamesService) {}
+  constructor(
+    private readonly gamesService: GamesService,
+    private readonly hintsService: GameHintsService,
+  ) {}
+
+  @Get('hints/wallet')
+  getHintWallet(@UserId() userId: string) {
+    return this.hintsService.getWallet(userId);
+  }
+
+  @Post('hints/use')
+  useHintCredit(@UserId() userId: string) {
+    return this.hintsService.useCredit(userId);
+  }
+
+  @Post('hints/purchase/verify')
+  verifyHintPurchase(
+    @Body() dto: { reference?: string; packId?: string },
+    @UserId() userId: string,
+  ) {
+    return this.hintsService.verifyPurchase(userId, dto);
+  }
 
   @Get('overview')
   getArcadeOverview(@UserId() userId: string) {

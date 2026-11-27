@@ -654,6 +654,7 @@ model User {
   courses           String[]             @default([])
   motivation        String?
   xpPoints          Int                  @default(0)
+  gameHintCredits   Int                  @default(0)
   referralCode      String               @unique
   referredById      String?
   referredBy        User?                @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
@@ -2730,4 +2731,18 @@ model AdmissionApplication {
   @@index([schoolId, status, createdAt])
   @@index([applicantUserId])
   @@map("admission_applications")
+}
+
+/// Paystack purchases of Arcade hint packs (one row per verified reference).
+model GameHintPurchase {
+  id         String   @id @default(uuid())
+  userId     String
+  reference  String   @unique
+  packId     String
+  hints      Int
+  amountKobo Int
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@map("game_hint_purchases")
 }
