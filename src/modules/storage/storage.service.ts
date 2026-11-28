@@ -171,6 +171,29 @@ export class StorageService {
     });
   }
 
+  /** Voice notes / audio clips. Cloudinary keeps audio under the "video" resource type. */
+  async uploadAudioBuffer(
+    fileBuffer: Buffer,
+    fileName: string,
+    folder: 'community-audio' = 'community-audio',
+  ): Promise<{ filePath: string; publicUrl: string }> {
+    this.logger.log(`Uploading audio ${fileName} (${fileBuffer.byteLength} bytes) to Cloudinary/${folder}`);
+    const cleanPublicId = fileName.replace(/\.(m4a|mp3|aac|wav|ogg|webm|caf|3gp)$/i, '');
+    return new Promise((resolve, reject) => {
+      const uploadStream = cloudinary.uploader.upload_stream(
+        { folder: `studentspark/${folder}`, public_id: cleanPublicId, resource_type: 'video' },
+        (error, result) => {
+          if (error || !result) {
+            this.logger.error('Cloudinary audio upload error', error);
+            return reject(error ?? new Error('Cloudinary audio upload failed'));
+          }
+          resolve({ filePath: result.public_id, publicUrl: result.secure_url });
+        },
+      );
+      uploadStream.end(fileBuffer);
+    });
+  }
+
   /**
    * Validates an uploaded profile/logo image (type + size) and uploads it.
    * Accepts JPEG, PNG or WEBP up to 5 MB. Returns the public HTTPS URL.

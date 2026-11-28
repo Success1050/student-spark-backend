@@ -17,6 +17,22 @@ import {
 } from './dto/communities.dto.js';
 import { CommunitiesGateway } from './gateways/communities.gateway.js';
 
+/** Short text for an attachment-only message (push previews, DM list). */
+function attachmentLabel(attachmentType?: string | null): string {
+  switch (String(attachmentType || '').toUpperCase()) {
+    case 'VOICE':
+      return '🎤 Voice note';
+    case 'IMAGE':
+      return '📷 Photo';
+    case 'DOCUMENT':
+      return '📄 Document';
+    case 'GAME_INVITE':
+      return '🎮 Game invite';
+    default:
+      return '📎 Attachment';
+  }
+}
+
 /** At most one group-chat push per member per channel in this window (busy lounges stay quiet). */
 const CHANNEL_PUSH_COOLDOWN_MS = 90 * 1000;
 /** Safety cap on how many members one message can push to. */
@@ -801,13 +817,17 @@ export class CommunitiesService {
       );
     }
 
+    const channelContent = String(dto.content || '').trim();
+    if (!channelContent && !dto.attachmentType) {
+      throw new BadRequestException('Type a message or attach something to send.');
+    }
     await this.joinCommunity(userId, channel.communityId);
 
     const message = await this.prisma.communityMessage.create({
       data: {
         channelId,
         senderId: userId,
-        content: dto.content.trim(),
+        content: channelContent,
         attachmentType: dto.attachmentType || null,
         attachmentId: dto.attachmentId || null,
         attachmentMeta: dto.attachmentMeta || undefined,
@@ -901,11 +921,7 @@ export class CommunitiesService {
         communityName: channel.community.name,
         schoolId: channel.community.schoolId,
         messageId: message.id,
-        preview: message.content
-          ? message.content.slice(0, 110)
-          : message.attachmentType
-            ? `📎 Sent ${String(message.attachmentType).toLowerCase()}`
-            : 'New message',
+        preview: message.content ? message.content.slice(0, 110) : attachmentLabel(message.attachmentType),
         skipUserIds: skip,
       });
     }
@@ -1276,7 +1292,10 @@ export class CommunitiesService {
       );
     }
 
-    const content = dto.content.trim();
+    const content = String(dto.content || '').trim();
+    if (!content && !dto.attachmentType) {
+      throw new BadRequestException('Type a message or attach something to send.');
+    }
     const recipientId =
       conversation.participantAId === userId
         ? conversation.participantBId
@@ -1300,7 +1319,7 @@ export class CommunitiesService {
     await this.prisma.directConversation.update({
       where: { id: conversationId },
       data: {
-        lastMessageText: content.slice(0, 140),
+        lastMessageText: (content || attachmentLabel(dto.attachmentType)).slice(0, 140),
         lastMessageAt: message.createdAt,
         lastSenderId: userId,
       },
@@ -1319,7 +1338,7 @@ export class CommunitiesService {
         void this.notifications.dispatchNotification({
           userId: recipientId,
           title: `New message from ${message.sender?.fullName || 'Study Peer'} 💬`,
-          body: content ? content.slice(0, 100) : '📎 Sent an attachment',
+          body: content ? content.slice(0, 100) : attachmentLabel(dto.attachmentType),
           category: 'COMMUNITY',
           deepLink: `/communities?tab=DMS&dmId=${conversationId}`,
           dataJson: {
@@ -1353,7 +1372,9 @@ export class CommunitiesService {
     const uploaded =
       dto.kind === 'IMAGE'
         ? await this.storage.uploadImageBuffer(buffer, safeFileName, 'community-images')
-        : await this.storage.uploadDocumentBuffer(buffer, safeFileName, 'community-docs');
+        : dto.kind === 'AUDIO'
+          ? await this.storage.uploadAudioBuffer(buffer, safeFileName, 'community-audio')
+          : await this.storage.uploadDocumentBuffer(buffer, safeFileName, 'community-docs');
 
     const resolvedUrl =
       dto.kind === 'DOCUMENT' && /\.pdf$/i.test(dto.fileName)
@@ -1364,7 +1385,9 @@ export class CommunitiesService {
       url: resolvedUrl,
       filePath: uploaded.filePath,
       fileName: dto.fileName,
-      mimeType: dto.mimeType || (dto.kind === 'IMAGE' ? 'image/jpeg' : 'application/octet-stream'),
+      mimeType:
+        dto.mimeType ||
+        (dto.kind === 'IMAGE' ? 'image/jpeg' : dto.kind === 'AUDIO' ? 'audio/mp4' : 'application/octet-stream'),
       sizeBytes: buffer.byteLength,
       kind: dto.kind,
     };

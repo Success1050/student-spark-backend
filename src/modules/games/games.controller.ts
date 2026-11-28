@@ -9,6 +9,8 @@ import {
 import { GamesService } from './games.service.js';
 import { GameHintsService } from './game-hints.service.js';
 import { GroupBattleService } from './group-battle.service.js';
+import { GeneralGameContentService } from './general-game-content.service.js';
+import { GameAccessService } from './game-access.service.js';
 import {
   CreateBattleDto,
   GenerateSoloGameDto,
@@ -24,7 +26,21 @@ export class GamesController {
     private readonly gamesService: GamesService,
     private readonly hintsService: GameHintsService,
     private readonly groupBattleService: GroupBattleService,
+    private readonly generalContent: GeneralGameContentService,
+    private readonly gameAccess: GameAccessService,
   ) {}
+
+  /** Which games this user can play right now (super-admin locks, free daily plays). */
+  @Get('access')
+  getGameAccess(@UserId() userId: string) {
+    return this.gameAccess.getAccessForUser(userId);
+  }
+
+  /** What the student studies (courses / class / recent notes): used to suggest game topics. */
+  @Get('study-profile')
+  getStudyProfile(@UserId() userId: string) {
+    return this.generalContent.topicSuggestions(userId);
+  }
 
   /** Can this user host / join live group battles, and how big can their room be? */
   @Get('group/policy')

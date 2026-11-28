@@ -61,7 +61,8 @@ export class JoinCommunityByCodeDto {
 }
 
 export class SendChannelMessageDto {
-  @IsNotEmpty()
+  /** May be empty when an attachment (image, document, voice note) is sent. */
+  @IsOptional()
   @IsString()
   @MaxLength(3000)
   content: string;
@@ -97,7 +98,8 @@ export class StartDmDto {
 }
 
 export class SendDmMessageDto {
-  @IsNotEmpty()
+  /** May be empty when an attachment (image, document, voice note) is sent. */
+  @IsOptional()
   @IsString()
   @MaxLength(3000)
   content: string;
@@ -129,6 +131,6 @@ export class UploadCommunityMediaDto {
   @IsString()
   mimeType?: string;
 
-  @IsIn(['IMAGE', 'DOCUMENT'])
-  kind: 'IMAGE' | 'DOCUMENT';
+  @IsIn(['IMAGE', 'DOCUMENT', 'AUDIO'])
+  kind: 'IMAGE' | 'DOCUMENT' | 'AUDIO';
 }

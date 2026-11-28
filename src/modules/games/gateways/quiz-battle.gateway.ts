@@ -9,6 +9,7 @@ import {
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { GamesService } from '../games.service.js';
+import { GameAccessService } from '../game-access.service.js';
 import { BattleQuestion } from '../dto/games.dto.js';
 
 interface ActiveBattleRoom {
@@ -52,7 +53,25 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
   // Quick match queue
   private matchmakingQueue: QueuedPlayer[] = [];
 
-  constructor(private readonly gamesService: GamesService) {}
+  constructor(
+    private readonly gamesService: GamesService,
+    private readonly gameAccess: GameAccessService,
+  ) {}
+
+  /** Super-admin game lock for 1v1 battles. Emits battle:error and returns false when locked. */
+  private async allowed(client: Socket, userId?: string): Promise<boolean> {
+    try {
+      await this.gameAccess.assertCanPlay(userId, 'BATTLE_1V1');
+      return true;
+    } catch (err: any) {
+      const body = typeof err?.getResponse === 'function' ? err.getResponse() : null;
+      client.emit('battle:error', {
+        code: body?.code || 'GAME_LOCKED',
+        message: body?.message || '1v1 battles are locked right now.',
+      });
+      return false;
+    }
+  }
 
   handleConnection(client: Socket) {
     // Client connected
@@ -104,6 +123,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       roomPin?: string;
     },
   ) {
+    if (!(await this.allowed(client, payload?.userId))) return;
     const resolvedUser = await this.gamesService.resolveUserProfile(
       payload.userId,
       payload.userName,
@@ -157,6 +177,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       avatarUrl?: string;
     },
   ) {
+    if (!(await this.allowed(client, payload?.userId))) return;
     const pin = (payload.roomPin || '').trim().toUpperCase();
     const room = this.activeRooms.get(pin);
 
@@ -223,6 +244,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       avatarUrl?: string;
     },
   ) {
+    if (!(await this.allowed(client, payload?.userId))) return;
     const resolvedUser = await this.gamesService.resolveUserProfile(
       payload.userId,
       payload.userName,

@@ -15,6 +15,7 @@ import {
 import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { SchoolEntitlementsService } from '../../entitlements/school-entitlements.service.js';
 import { EmailNotificationProvider } from '../../notifications/providers/email-notification.provider.js';
+import { normalizeGameAccess } from '../../games/game-access.service.js';
 
 @Injectable()
 export class SuperAdminSettingsService {
@@ -136,6 +137,13 @@ export class SuperAdminSettingsService {
 
     if (dto.aiResearchSourcesJson !== undefined) {
       updateData.aiResearchSourcesJson = dto.aiResearchSourcesJson;
+    }
+    if (dto.gameAccessJson !== undefined) {
+      if (dto.gameAccessJson !== null && typeof dto.gameAccessJson !== 'object') {
+        throw new BadRequestException('gameAccessJson must be an object of game rules');
+      }
+      // Stored fully normalised: every game key, booleans and a 0-100 free plays number.
+      updateData.gameAccessJson = normalizeGameAccess(dto.gameAccessJson) as any;
     }
     if (dto.aiBookSourcesJson !== undefined) {
       updateData.aiBookSourcesJson = dto.aiBookSourcesJson;

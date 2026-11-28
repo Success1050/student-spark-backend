@@ -128,6 +128,9 @@ enum MarketplaceVisibilityScope {
 }
 
 enum GameMode {
+  QUIZ_SOLO
+  ORDER_IT
+  TRUE_FALSE
   QUIZ_BATTLE_1V1
   CONCEPT_SCRAMBLE
   SPEED_MATH
@@ -240,6 +243,8 @@ model PlatformConfig {
   largeNotePageThreshold              Int      @default(60)
   requireSubscriptionForOcr           Boolean  @default(false)
   // Live group battles (super admin controlled)
+  /// Per-game access rules (super admin): { [gameKey]: { enabled, subscribersOnly, freeDailyPlays } }. Missing = open.
+  gameAccessJson                      Json?
   groupBattleEnabled                  Boolean  @default(true)
   /// Off (launch): everyone uses the standard limits. On: free-plan students use the free limits.
   groupBattleTieToSubscription        Boolean  @default(false)
@@ -1633,6 +1638,17 @@ model GameMatch {
   @@index([hostUserId])
   @@index([schoolId, mode])
   @@map("game_matches")
+}
+
+/// One row each time a user starts a game that has an access rule (used for free daily plays).
+model GamePlayLog {
+  id        String   @id @default(uuid())
+  userId    String
+  gameKey   String
+  createdAt DateTime @default(now())
+
+  @@index([userId, gameKey, createdAt])
+  @@map("game_play_logs")
 }
 
 /// One row per live group battle that actually started (used for free daily limits + analytics).

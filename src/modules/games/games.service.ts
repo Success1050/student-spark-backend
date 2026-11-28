@@ -3,6 +3,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { GeneralGameContentService } from './general-game-content.service.js';
+import { GameAccessService, GameKey } from './game-access.service.js';
 import {
   MEMORY_CARD_LABELS,
   MemoryPair,
@@ -363,6 +364,7 @@ export class GamesService {
     private readonly prisma: PrismaService,
     private readonly openaiService: OpenAiService,
     private readonly generalContent: GeneralGameContentService,
+    private readonly gameAccess: GameAccessService,
     @Optional() private readonly notificationsService?: NotificationsService,
   ) {}
 
@@ -514,7 +516,40 @@ export class GamesService {
   /**
    * Generates questions and decks for solo brain games, honouring the player's settings.
    */
-  async generateSoloGame(userId: string, dto: GenerateSoloGameDto) {
+  /**
+   * A note can become game content only for its owner, or for classmates in the same school
+   * (class notes). Returns the note id when allowed, otherwise undefined.
+   */
+  async resolveUsableNoteId(userId: string | undefined, noteId?: string | null): Promise<string | undefined> {
+    if (!noteId || !userId) return undefined;
+    const note = await this.prisma.note.findUnique({
+      where: { id: noteId },
+      select: { id: true, userId: true, schoolId: true },
+    });
+    if (!note) return undefined;
+    if (note.userId === userId) return note.id;
+    if (!note.schoolId) return undefined;
+    const player = await this.prisma.user.findUnique({ where: { id: userId }, select: { schoolId: true } });
+    return player?.schoolId && player.schoolId === note.schoolId ? note.id : undefined;
+  }
+
+  /** Title + cleaned text of a note for AI game prompts (caller must have checked access). */
+  async noteGameContext(noteId: string): Promise<{ title: string; context: string } | null> {
+    const note = await this.prisma.note.findUnique({
+      where: { id: noteId },
+      select: { id: true, title: true, listsOfTopic: true, summary: true },
+    });
+    return note ? { title: note.title, context: buildNoteContext(note as any) } : null;
+  }
+
+  async generateSoloGame(userId: string, dto: GenerateSoloGameDto, opts: { skipAccessCheck?: boolean } = {}) {
+    // Super-admin game locks (subscribers-only / disabled). Group battles check access themselves.
+    if (!opts.skipAccessCheck) {
+      const accessKey: GameKey | undefined = (
+        { QUIZ: 'QUIZ', SPEED_MATH: 'SPEED_MATH', MEMORY_MATCH: 'MEMORY_MATCH', CONCEPT_SCRAMBLE: 'CONCEPT_SCRAMBLE', ORDER_IT: 'ORDER_IT', TRUE_FALSE: 'TRUE_FALSE' } as Record<string, GameKey>
+      )[dto.mode];
+      if (accessKey) await this.gameAccess.assertCanPlay(userId, accessKey);
+    }
     const difficulty = normalizeDifficulty(dto.difficulty);
     const note = dto.noteId
       ? await this.prisma.note.findUnique({
@@ -583,7 +618,7 @@ ${noteContext}`,
       // "Play General" (or the note gave too little): AI pairs matched to the student's courses.
       let generalLabel: string | undefined;
       if (pairs.length < 4) {
-        const general = await this.generalContent.memoryPairs(userId, difficulty);
+        const general = await this.generalContent.memoryPairs(userId, difficulty, dto.focus);
         if (general.pairs.length >= 4) {
           pairs = general.pairs;
           generalLabel = general.label;
@@ -677,7 +712,7 @@ ${noteContext}`,
 
       let generalScrambleLabel: string | undefined;
       if (rounds.length < 3) {
-        const general = await this.generalContent.scrambleRounds(userId, difficulty);
+        const general = await this.generalContent.scrambleRounds(userId, difficulty, dto.focus);
         if (general.rounds.length >= 3) {
           rounds = general.rounds;
           generalScrambleLabel = general.label;
@@ -708,6 +743,70 @@ ${noteContext}`,
         totalRounds: selectedRounds.length,
         roundTimeSeconds,
         rounds: selectedRounds,
+      };
+    }
+
+    if (dto.mode === 'ORDER_IT') {
+      const rounds = clampInt(dto.rounds, 3, 10, 5);
+      const secondsPerRound = clampInt(dto.timeLimitSeconds, 20, 180, difficulty === 'HARD' ? 45 : 60);
+      const res = await this.generalContent.orderRounds({
+        userId,
+        difficulty,
+        focus: dto.focus,
+        noteContext: usableNote ? noteContext : undefined,
+        noteTitle,
+        count: rounds,
+      });
+      return {
+        success: true,
+        mode: 'ORDER_IT',
+        noteTitle: noteTitle || res.label,
+        difficulty,
+        totalRounds: res.rounds.length,
+        secondsPerRound,
+        // Items arrive in the CORRECT order; the app shuffles them for play.
+        rounds: res.rounds,
+      };
+    }
+
+    if (dto.mode === 'TRUE_FALSE') {
+      const questionCount = clampInt(dto.questionCount, 10, 40, 20);
+      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 30, 180, 60);
+      const res = await this.generalContent.trueFalseStatements({
+        userId,
+        difficulty,
+        focus: dto.focus,
+        noteContext: usableNote ? noteContext : undefined,
+        noteTitle,
+        count: questionCount,
+      });
+      return {
+        success: true,
+        mode: 'TRUE_FALSE',
+        noteTitle: noteTitle || res.label,
+        difficulty,
+        totalQuestions: res.statements.length,
+        timeLimitSeconds,
+        statements: res.statements,
+      };
+    }
+
+    if (dto.mode === 'QUIZ') {
+      const questionCount = clampInt(dto.questionCount, 5, 20, 10);
+      const secondsPerQuestion = clampInt(dto.timeLimitSeconds, 10, 60, 20);
+      const questions = await this.generateBattleQuestions(usableNote?.id, undefined, questionCount, userId, {
+        difficulty,
+        focus: dto.focus,
+      });
+      const focusLabel = GeneralGameContentService.cleanFocus(dto.focus);
+      return {
+        success: true,
+        mode: 'QUIZ',
+        noteTitle: noteTitle || focusLabel || (await this.generalContent.getStudyProfile(userId)).label,
+        difficulty,
+        totalQuestions: questions.length,
+        secondsPerQuestion,
+        questions,
       };
     }
 
@@ -804,6 +903,16 @@ ${noteContext}`,
       // Up to 75 XP (solved words bonus)
       const solvedCount = Math.min(dto.score || 0, 5);
       xpAwarded = Math.min(25 + solvedCount * 10, 75);
+    } else if (dto.mode === 'ORDER_IT') {
+      // Up to 90 XP (rounds ordered perfectly, score = perfect rounds)
+      xpAwarded = Math.min(25 + Math.min(dto.score || 0, 10) * 7, 90);
+    } else if (dto.mode === 'TRUE_FALSE') {
+      // Up to 90 XP (correct answers, score = number correct)
+      xpAwarded = Math.min(25 + Math.min(dto.score || 0, 40) * 2, 90);
+    } else if (dto.mode === 'QUIZ') {
+      // Up to 100 XP (correct answers, score = number correct)
+      const correctCount = Math.min(dto.score || 0, 20);
+      xpAwarded = Math.min(25 + correctCount * 4, 100);
     } else if (dto.mode === 'SPEED_MATH') {
       // Up to 100 XP (correct answers count)
       const correctCount = Math.min(dto.score || 0, 25);
@@ -844,7 +953,7 @@ ${noteContext}`,
       }),
       this.prisma.gameMatch.create({
         data: {
-          mode: dto.mode as any,
+          mode: (dto.mode === 'QUIZ' ? 'QUIZ_SOLO' : dto.mode) as any,
           status: 'COMPLETED',
           hostUserId: userId,
           hostScore: Math.round(dto.score || 0),
@@ -1046,7 +1155,16 @@ ${noteContext}`,
     count = 5,
     /** Whose courses to use for general (no-note) questions. */
     userId?: string,
+    opts: { difficulty?: 'EASY' | 'MEDIUM' | 'HARD'; focus?: string | null } = {},
   ): Promise<BattleQuestion[]> {
+    const levelLine =
+      opts.difficulty === 'EASY'
+        ? 'Difficulty: EASY (core ideas).'
+        : opts.difficulty === 'HARD'
+          ? 'Difficulty: HARD (finer details, numbers and tricky distinctions).'
+          : opts.difficulty === 'MEDIUM'
+            ? 'Difficulty: MEDIUM (important ideas a good student should know).'
+            : 'Mix easy, medium and hard.';
     const total = Math.max(3, Math.min(20, Math.round(count) || 5));
     if (noteId) {
       try {
@@ -1059,6 +1177,7 @@ ${noteContext}`,
           const prompt = `Generate exactly ${total} balanced multiple-choice questions for a live academic quiz battle based on this note:
 Title: ${note.title}
 Content: ${(note.summary || '').slice(0, total > 5 ? 6000 : 3000)}
+${levelLine}
 
 Return ONLY valid JSON matching this structure:
 [
@@ -1114,7 +1233,9 @@ Return ONLY valid JSON matching this structure:
     }
 
     // General: AI questions matched to the host's courses (cached pool), then the fixed pool as a last resort.
-    const general = await this.generalContent.battleQuestions(userId, total).catch(() => [] as BattleQuestion[]);
+    const general = await this.generalContent
+      .battleQuestions(userId, total, { difficulty: opts.difficulty, focus: opts.focus })
+      .catch(() => [] as BattleQuestion[]);
     if (general.length >= total) return general;
     const shuffled = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]);
     return [...general, ...shuffled].slice(0, total);

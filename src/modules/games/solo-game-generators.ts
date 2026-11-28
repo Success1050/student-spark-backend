@@ -1,4 +1,10 @@
-import type { BattleQuestion, ConceptScrambleRound, SpeedMathQuestion } from './dto/games.dto.js';
+import type {
+  BattleQuestion,
+  ConceptScrambleRound,
+  OrderItRound,
+  SpeedMathQuestion,
+  TrueFalseStatement,
+} from './dto/games.dto.js';
 
 /**
  * Pure helpers for the solo Arcade games: note context building, AI-output parsing /
@@ -421,6 +427,54 @@ export function validateBattleItems(items: any[], category: string, idPrefix = '
       options: shuffled,
       correctIndex: shuffled.indexOf(answer),
       explanation: String(item?.explanation || '').trim().slice(0, 220),
+      category: String(item?.category || category).slice(0, 40),
+    });
+  }
+  return out;
+}
+
+/** Order It rounds: a short instruction and 3-6 distinct steps/events in the CORRECT order. */
+export function validateOrderRounds(items: any[], category: string, idPrefix = 'order'): OrderItRound[] {
+  const out: OrderItRound[] = [];
+  const seen = new Set<string>();
+  for (const item of items || []) {
+    const title = String(item?.title || item?.prompt || '').trim().slice(0, 140);
+    const steps: string[] = (Array.isArray(item?.items) ? item.items : Array.isArray(item?.steps) ? item.steps : [])
+      .map((x: any) => String(x).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, 80))
+      .filter(Boolean);
+    if (!title || steps.length < 3 || steps.length > 6) continue;
+    if (new Set(steps.map((x) => x.toLowerCase())).size !== steps.length) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `${idPrefix}-${out.length + 1}-${Date.now() % 100000}`,
+      title,
+      items: steps,
+      category: String(item?.category || category).slice(0, 40),
+      explanation: String(item?.explanation || '').trim().slice(0, 220) || undefined,
+    });
+  }
+  return out;
+}
+
+/** True/False statements: short, unambiguous, with a boolean answer. */
+export function validateTrueFalse(items: any[], category: string, idPrefix = 'tf'): TrueFalseStatement[] {
+  const out: TrueFalseStatement[] = [];
+  const seen = new Set<string>();
+  for (const item of items || []) {
+    const statement = String(item?.statement || item?.text || '').trim().slice(0, 200);
+    const raw = item?.isTrue ?? item?.answer ?? item?.true;
+    const isTrue = typeof raw === 'boolean' ? raw : /^(true|t|yes)$/i.test(String(raw)) ? true : /^(false|f|no)$/i.test(String(raw)) ? false : null;
+    if (!statement || isTrue === null || statement.length < 8) continue;
+    const key = statement.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: `${idPrefix}-${out.length + 1}-${Date.now() % 100000}`,
+      statement,
+      isTrue,
+      explanation: String(item?.explanation || '').trim().slice(0, 200) || undefined,
       category: String(item?.category || category).slice(0, 40),
     });
   }

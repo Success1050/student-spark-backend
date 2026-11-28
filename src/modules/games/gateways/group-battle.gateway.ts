@@ -11,7 +11,12 @@ import {
 import { jwtVerify } from 'jose';
 import { Server, Socket } from 'socket.io';
 import { getJwtSecretKey } from '../../../common/utils/user-extractor.util.js';
-import { BattleQuestion } from '../dto/games.dto.js';
+import { randomBytes } from 'crypto';
+import { HttpException } from '@nestjs/common';
+import { BattleQuestion, ConceptScrambleRound, OrderItRound } from '../dto/games.dto.js';
+import { GameAccessService, GameKey } from '../game-access.service.js';
+import { GeneralGameContentService } from '../general-game-content.service.js';
+import { generateSpeedMathQuestions, normalizeDifficulty, SPEED_MATH_TOPICS, shuffle } from '../solo-game-generators.js';
 import { GamesService } from '../games.service.js';
 import { GroupBattleDeniedError, GroupBattleService } from '../group-battle.service.js';
 
@@ -26,7 +31,40 @@ const REVEAL_MS = 4500;
 const LOBBY_IDLE_MS = 30 * 60 * 1000;
 const RECONNECT_GRACE_MS = 45 * 1000;
 const QUESTION_COUNTS = [5, 10, 15];
-const SECONDS_OPTIONS = [10, 15, 20];
+const WORD_COUNTS = [5, 8, 10];
+const SECONDS_OPTIONS = [10, 15, 20, 30];
+const WORD_SECONDS_OPTIONS = [30, 45, 60];
+/** Word rounds reveal the extra hints to everyone at these fractions of the round. */
+const HINT_SCHEDULE = [0.35, 0.6, 0.8];
+const MAX_WORD_GUESSES = 6;
+
+type GameType = 'QUIZ' | 'SPEED_MATH' | 'SCRAMBLE' | 'TRUE_FALSE' | 'ORDER_IT';
+const GAME_TYPES: GameType[] = ['QUIZ', 'SPEED_MATH', 'SCRAMBLE', 'TRUE_FALSE', 'ORDER_IT'];
+/** Which super-admin game lock applies to each group game type. */
+const GAME_ACCESS_KEY: Record<GameType, GameKey> = {
+  QUIZ: 'QUIZ',
+  SPEED_MATH: 'SPEED_MATH',
+  SCRAMBLE: 'CONCEPT_SCRAMBLE',
+  TRUE_FALSE: 'TRUE_FALSE',
+  ORDER_IT: 'ORDER_IT',
+};
+const ORDER_COUNTS = [3, 5, 8];
+const ORDER_SECONDS_OPTIONS = [30, 45, 60, 90];
+const TF_COUNTS = [10, 15, 20];
+const TF_SECONDS_OPTIONS = [5, 8, 10];
+
+/** Order It round with opaque item ids (so ids never reveal the right order). */
+interface OrderRoundState {
+  round: OrderItRound;
+  /** item ids in the CORRECT order */
+  correctIds: string[];
+  /** id -> text */
+  textById: Record<string, string>;
+  /** ids in the shuffled order shown to players */
+  shuffledIds: string[];
+}
+type Difficulty = 'EASY' | 'MEDIUM' | 'HARD';
+type Scoring = 'SPEED' | 'ACCURACY';
 
 type RoomStatus = 'LOBBY' | 'COUNTDOWN' | 'QUESTION' | 'REVEAL' | 'FINISHED';
 
@@ -46,7 +84,9 @@ interface GroupPlayer {
   /** Host running the game as quizmaster ("Just host"): sees everything, never scores. */
   spectator: boolean;
   /** Answer for the current question only. */
-  answer?: { option: number; atMs: number; correct: boolean; points: number };
+  answer?: { option: number; atMs: number; correct: boolean; points: number; positionsCorrect?: number };
+  /** Word rounds: wrong guesses this round. */
+  wrongGuesses: number;
 }
 
 interface GroupRoom {
@@ -61,7 +101,22 @@ interface GroupRoom {
   noteTitle?: string;
   questionCount: number;
   secondsPerQuestion: number;
+  /** MCQ rounds (QUIZ / SPEED_MATH). For SCRAMBLE this mirrors `words` (one entry per round). */
   questions: BattleQuestion[];
+  /** SCRAMBLE rounds. */
+  words: ConceptScrambleRound[];
+  /** ORDER_IT rounds. */
+  orders: OrderRoundState[];
+  gameType: GameType;
+  difficulty: Difficulty;
+  focus: string | null;
+  mathTopics: string[];
+  scoring: Scoring;
+  showExplanations: boolean;
+  doubleFinal: boolean;
+  /** Hints revealed so far in the current word round. */
+  revealedHints: string[];
+  hintTimers: NodeJS.Timeout[];
   status: RoomStatus;
   currentIndex: number;
   questionStartedAt: number;
@@ -94,6 +149,8 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
   constructor(
     private readonly gamesService: GamesService,
     private readonly groupBattle: GroupBattleService,
+    private readonly gameAccess: GameAccessService,
+    private readonly generalContent: GeneralGameContentService,
   ) {
     this.sweeper = setInterval(() => this.sweep(), 60_000);
     this.sweeper.unref?.();
@@ -196,6 +253,17 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       secondsPerQuestion?: number;
       /** false = "Just host": run the game as quizmaster without competing. */
       hostPlays?: boolean;
+      gameType?: GameType;
+      difficulty?: Difficulty;
+      /** Area of concentration, e.g. "Organic chemistry" (QUIZ / SCRAMBLE). */
+      focus?: string;
+      /** SPEED_MATH topics. */
+      mathTopics?: string[];
+      /** SPEED = faster correct answers score more; ACCURACY = every correct answer scores the same. */
+      scoring?: Scoring;
+      showExplanations?: boolean;
+      /** Final question is worth double points. */
+      doubleFinal?: boolean;
     },
   ) {
     const userId = await this.userOf(client);
@@ -212,19 +280,62 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
 
     this.leaveCurrentRoom(userId);
 
-    const questionCount = QUESTION_COUNTS.includes(Number(payload?.questionCount))
-      ? Number(payload.questionCount)
-      : 10;
-    const secondsPerQuestion = SECONDS_OPTIONS.includes(Number(payload?.secondsPerQuestion))
+    const gameType: GameType = GAME_TYPES.includes(String(payload?.gameType) as GameType)
+      ? (payload.gameType as GameType)
+      : 'QUIZ';
+    // Super-admin game locks: group battles themselves, and the chosen game.
+    try {
+      await this.gameAccess.assertCanPlay(userId, 'GROUP_BATTLE');
+      await this.gameAccess.assertCanPlay(userId, GAME_ACCESS_KEY[gameType]);
+    } catch (err) {
+      if (err instanceof HttpException) {
+        const body: any = err.getResponse();
+        return this.fail(client, body?.code === 'GAME_DISABLED' ? 'DISABLED' : 'SUBSCRIPTION_REQUIRED', body?.message || 'This game is locked.');
+      }
+      return this.fail(client, 'SERVER', 'Could not check game access. Please try again.');
+    }
+    const difficulty = normalizeDifficulty(payload?.difficulty) as Difficulty;
+    const focus = gameType === 'SPEED_MATH' ? null : GeneralGameContentService.cleanFocus(payload?.focus);
+    const mathTopics = (Array.isArray(payload?.mathTopics) ? payload.mathTopics : [])
+      .map((t) => String(t).toUpperCase())
+      .filter((t) => (SPEED_MATH_TOPICS as readonly string[]).includes(t));
+    const isWord = gameType === 'SCRAMBLE';
+    const counts =
+      gameType === 'SCRAMBLE' ? WORD_COUNTS : gameType === 'ORDER_IT' ? ORDER_COUNTS : gameType === 'TRUE_FALSE' ? TF_COUNTS : QUESTION_COUNTS;
+    const secondsChoices =
+      gameType === 'SCRAMBLE'
+        ? WORD_SECONDS_OPTIONS
+        : gameType === 'ORDER_IT'
+          ? ORDER_SECONDS_OPTIONS
+          : gameType === 'TRUE_FALSE'
+            ? TF_SECONDS_OPTIONS
+            : SECONDS_OPTIONS;
+    const defaultSeconds = { SCRAMBLE: 45, ORDER_IT: 45, TRUE_FALSE: 8, QUIZ: 15, SPEED_MATH: 15 }[gameType];
+    const questionCount = counts.includes(Number(payload?.questionCount)) ? Number(payload.questionCount) : counts[1];
+    const secondsPerQuestion = secondsChoices.includes(Number(payload?.secondsPerQuestion))
       ? Number(payload.secondsPerQuestion)
-      : 15;
+      : defaultSeconds;
+    // Only notes the host may use (their own, or class notes from their school).
+    const noteId = gameType === 'SPEED_MATH' ? undefined : await this.gamesService.resolveUsableNoteId(userId, payload?.noteId);
 
-    client.emit('group:preparing', { message: 'Preparing questions…' });
-    const [profile, questions] = await Promise.all([
-      this.gamesService.resolveUserProfile(userId),
-      this.gamesService.generateBattleQuestions(payload?.noteId, undefined, questionCount, userId),
-    ]);
+    client.emit('group:preparing', {
+      message: isWord
+        ? 'Picking words…'
+        : gameType === 'SPEED_MATH'
+          ? 'Building maths questions…'
+          : gameType === 'ORDER_IT'
+            ? 'Preparing sequences…'
+            : gameType === 'TRUE_FALSE'
+              ? 'Writing statements…'
+              : 'Preparing questions…',
+    });
+    const content = this.buildContent(userId, { gameType, difficulty, focus, mathTopics, noteId, questionCount });
+    const [profile, built] = await Promise.all([this.gamesService.resolveUserProfile(userId), content]);
     if (!client.connected) return;
+    const { questions, words, orders } = built;
+    if (questions.length === 0) {
+      return this.fail(client, 'SERVER', 'Could not prepare questions right now. Please try again.');
+    }
 
     const pin = this.generatePin();
     const now = Date.now();
@@ -235,11 +346,22 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       minPlayers: access.minPlayers,
       hostPlays,
       hostWasSubscribed: access.isSubscribed,
-      noteId: payload?.noteId || undefined,
-      noteTitle: payload?.noteTitle ? String(payload.noteTitle).slice(0, 120) : undefined,
+      noteId,
+      noteTitle: noteId && payload?.noteTitle ? String(payload.noteTitle).slice(0, 120) : undefined,
       questionCount: questions.length,
       secondsPerQuestion,
       questions,
+      words,
+      orders,
+      gameType,
+      difficulty,
+      focus,
+      mathTopics,
+      scoring: payload?.scoring === 'ACCURACY' ? 'ACCURACY' : 'SPEED',
+      showExplanations: payload?.showExplanations !== false,
+      doubleFinal: Boolean(payload?.doubleFinal),
+      revealedHints: [],
+      hintTimers: [],
       status: 'LOBBY',
       currentIndex: -1,
       questionStartedAt: 0,
@@ -253,6 +375,104 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     this.rooms.set(pin, room);
     this.addPlayer(room, client, userId, profile.fullName || 'Host', profile.avatarUrl || undefined, !hostPlays);
     this.broadcastLobby(room);
+  }
+
+  /** Questions (or words) for the chosen game, difficulty and area of concentration. */
+  private async buildContent(
+    userId: string,
+    o: {
+      gameType: GameType;
+      difficulty: Difficulty;
+      focus: string | null;
+      mathTopics: string[];
+      noteId?: string;
+      questionCount: number;
+    },
+  ): Promise<{ questions: BattleQuestion[]; words: ConceptScrambleRound[]; orders: OrderRoundState[] }> {
+    const noteCtx = o.noteId ? await this.gamesService.noteGameContext(o.noteId) : null;
+    if (o.gameType === 'TRUE_FALSE') {
+      const res = await this.generalContent.trueFalseStatements({
+        userId,
+        difficulty: o.difficulty,
+        focus: o.focus,
+        noteContext: noteCtx?.context,
+        noteTitle: noteCtx?.title,
+        count: o.questionCount,
+      });
+      const questions: BattleQuestion[] = res.statements.map((st) => ({
+        id: st.id,
+        question: st.statement,
+        options: ['True', 'False'],
+        correctIndex: st.isTrue ? 0 : 1,
+        explanation: st.explanation,
+        category: st.category,
+      }));
+      return { questions, words: [], orders: [] };
+    }
+    if (o.gameType === 'ORDER_IT') {
+      const res = await this.generalContent.orderRounds({
+        userId,
+        difficulty: o.difficulty,
+        focus: o.focus,
+        noteContext: noteCtx?.context,
+        noteTitle: noteCtx?.title,
+        count: o.questionCount,
+      });
+      const orders: OrderRoundState[] = res.rounds.map((round) => {
+        const ids = round.items.map(() => randomBytes(4).toString('hex'));
+        const textById: Record<string, string> = {};
+        ids.forEach((id, i) => (textById[id] = round.items[i]));
+        let shuffledIds = shuffle(ids);
+        for (let t = 0; t < 5 && shuffledIds.join() === ids.join(); t++) shuffledIds = shuffle(ids);
+        return { round, correctIds: ids, textById, shuffledIds };
+      });
+      const questions: BattleQuestion[] = orders.map((st) => ({
+        id: st.round.id,
+        question: st.round.title,
+        options: [],
+        correctIndex: -1,
+        explanation: st.round.explanation,
+        category: st.round.category,
+      }));
+      return { questions, words: [], orders };
+    }
+    if (o.gameType === 'SPEED_MATH') {
+      const topics = o.mathTopics.length ? o.mathTopics : ['ARITHMETIC', 'PERCENTAGES', 'ALGEBRA'];
+      const questions = generateSpeedMathQuestions(topics as any, o.difficulty, o.questionCount).map((q) => ({
+        id: q.id,
+        question: q.question,
+        options: q.options,
+        correctIndex: q.correctIndex,
+        explanation: `Answer: ${q.options[q.correctIndex]}`,
+        category: q.category,
+      }));
+      return { questions, words: [], orders: [] };
+    }
+    if (o.gameType === 'SCRAMBLE') {
+      const res: any = await this.gamesService.generateSoloGame(userId, {
+        mode: 'CONCEPT_SCRAMBLE',
+        noteId: o.noteId,
+        difficulty: o.difficulty,
+        rounds: o.questionCount,
+        focus: o.focus || undefined,
+      }, { skipAccessCheck: true });
+      const words: ConceptScrambleRound[] = (res?.rounds || []).slice(0, o.questionCount);
+      // Mirror rounds as "questions" so counts / progress work the same for every game type.
+      const questions: BattleQuestion[] = words.map((w) => ({
+        id: w.id,
+        question: w.clue || w.hint,
+        options: [],
+        correctIndex: -1,
+        explanation: `${w.word}: ${w.clue || w.hint}`,
+        category: w.category,
+      }));
+      return { questions, words, orders: [] };
+    }
+    const questions = await this.gamesService.generateBattleQuestions(o.noteId, undefined, o.questionCount, userId, {
+      difficulty: o.difficulty,
+      focus: o.focus,
+    });
+    return { questions, words: [], orders: [] };
   }
 
   @SubscribeMessage('group:join')
@@ -375,7 +595,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
   @SubscribeMessage('group:answer')
   async handleAnswer(
     @ConnectedSocket() client: Socket,
-    @MessageBody() payload: { questionIndex?: number; selectedOption?: number },
+    @MessageBody() payload: { questionIndex?: number; selectedOption?: number; text?: string; order?: string[] },
   ) {
     const userId = await this.userOf(client);
     const room = userId ? this.roomOf(userId) : undefined;
@@ -384,27 +604,52 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     const player = room.players.get(userId);
     if (!player || player.answer || player.spectator) return;
 
-    const option = Math.round(Number(payload?.selectedOption));
-    const q = room.questions[room.currentIndex];
-    if (!q || !Number.isFinite(option) || option < 0 || option >= q.options.length) return;
-
     const now = Date.now();
     if (now > room.questionEndsAt + 500) return; // late (500ms network grace)
-    const durationMs = room.secondsPerQuestion * 1000;
-    const remainingFrac = Math.max(0, Math.min(1, (room.questionEndsAt - now) / durationMs));
-    const correct = option === q.correctIndex;
 
-    let points = 0;
-    if (correct) {
-      const nextStreak = player.streak + 1;
-      const streakBonus = Math.min(nextStreak - 1, 5) * 50;
-      points = 500 + Math.round(500 * remainingFrac) + streakBonus;
+    let option = 0;
+    let correct = false;
+    let positionsCorrect: number | undefined;
+    if (room.gameType === 'ORDER_IT') {
+      const st = room.orders[room.currentIndex];
+      const order = Array.isArray(payload?.order) ? payload.order.map(String) : [];
+      if (!st || order.length !== st.correctIds.length || new Set(order).size !== order.length) return;
+      if (!order.every((id) => st.textById[id] !== undefined)) return;
+      positionsCorrect = order.filter((id, i) => id === st.correctIds[i]).length;
+      correct = positionsCorrect === st.correctIds.length;
+    } else if (room.gameType === 'SCRAMBLE') {
+      const word = room.words[room.currentIndex]?.word;
+      const guess = String(payload?.text || '').toUpperCase().replace(/[^A-Z]/g, '');
+      if (!word || !guess) return;
+      if (guess !== word) {
+        player.wrongGuesses += 1;
+        const guessesLeft = Math.max(0, MAX_WORD_GUESSES - player.wrongGuesses);
+        client.emit('group:guess_result', { questionIndex: room.currentIndex, correct: false, guessesLeft });
+        if (guessesLeft > 0) return;
+        // Out of guesses: locked in as wrong for this round.
+        option = -1;
+        correct = false;
+      } else {
+        correct = true;
+      }
+    } else {
+      option = Math.round(Number(payload?.selectedOption));
+      const q = room.questions[room.currentIndex];
+      if (!q || !Number.isFinite(option) || option < 0 || option >= q.options.length) return;
+      correct = option === q.correctIndex;
     }
-    player.answer = { option, atMs: now - room.questionStartedAt, correct, points };
+
+    let points = correct ? this.pointsFor(room, player, now) : 0;
+    // Order It partial credit: some items in the right place earn a share of a (non-streak) answer.
+    if (!correct && room.gameType === 'ORDER_IT' && positionsCorrect) {
+      const n = room.orders[room.currentIndex].correctIds.length;
+      points = Math.round(this.pointsFor(room, { ...player, streak: 0 }, now) * 0.5 * (positionsCorrect / n));
+    }
+    player.answer = { option, atMs: now - room.questionStartedAt, correct, points, positionsCorrect };
     player.answeredCount += 1;
     room.lastActivityAt = now;
 
-    client.emit('group:answer_ack', { questionIndex: room.currentIndex, selectedOption: option });
+    client.emit('group:answer_ack', { questionIndex: room.currentIndex, selectedOption: option, correct: room.gameType === 'SCRAMBLE' ? correct : undefined });
     this.server.to(this.channel(room)).emit('group:answered_count', {
       questionIndex: room.currentIndex,
       answered: this.answeredCount(room),
@@ -432,6 +677,17 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     });
   }
 
+  /** Points for a correct answer: speed (or flat) + streak bonus, doubled on the final question if enabled. */
+  private pointsFor(room: GroupRoom, player: GroupPlayer, now: number): number {
+    const durationMs = room.secondsPerQuestion * 1000;
+    const remainingFrac = Math.max(0, Math.min(1, (room.questionEndsAt - now) / durationMs));
+    const nextStreak = player.streak + 1;
+    const streakBonus = Math.min(nextStreak - 1, 5) * 50;
+    let points = room.scoring === 'ACCURACY' ? 1000 + streakBonus : 500 + Math.round(500 * remainingFrac) + streakBonus;
+    if (room.doubleFinal && room.currentIndex === room.questions.length - 1) points *= 2;
+    return points;
+  }
+
   // ---------------------------------------------------------------------------
   // Game loop
   // ---------------------------------------------------------------------------
@@ -456,30 +712,98 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     const q = room.questions[index];
     if (!q) return this.finishGame(room);
 
-    for (const p of room.players.values()) p.answer = undefined;
+    for (const p of room.players.values()) {
+      p.answer = undefined;
+      p.wrongGuesses = 0;
+    }
     room.status = 'QUESTION';
     room.currentIndex = index;
     room.questionStartedAt = Date.now();
     room.questionEndsAt = room.questionStartedAt + room.secondsPerQuestion * 1000;
     room.lastActivityAt = room.questionStartedAt;
+    this.clearHintTimers(room);
+    room.revealedHints = [];
 
     this.server.to(this.channel(room)).emit('group:question', this.questionPayload(room));
+    if (room.gameType === 'SCRAMBLE') {
+      const hints = room.words[index]?.hints || [];
+      hints.slice(0, HINT_SCHEDULE.length).forEach((hint, i) => {
+        const t = setTimeout(() => {
+          if (room.status !== 'QUESTION' || room.currentIndex !== index) return;
+          room.revealedHints.push(hint);
+          this.server.to(this.channel(room)).emit('group:hint', {
+            questionIndex: index,
+            hint,
+            hintNumber: room.revealedHints.length,
+          });
+        }, Math.round(room.secondsPerQuestion * 1000 * HINT_SCHEDULE[i]));
+        room.hintTimers.push(t);
+      });
+    }
     if (room.timer) clearTimeout(room.timer);
     room.timer = setTimeout(() => this.revealRound(room), room.secondsPerQuestion * 1000 + 600);
   }
 
+  private clearHintTimers(room: GroupRoom) {
+    for (const t of room.hintTimers) clearTimeout(t);
+    room.hintTimers = [];
+  }
+
   private questionPayload(room: GroupRoom) {
     const q = room.questions[room.currentIndex];
-    return {
+    const base = {
+      gameType: room.gameType,
       questionIndex: room.currentIndex,
       totalQuestions: room.questions.length,
       durationSeconds: room.secondsPerQuestion,
       endsAt: room.questionEndsAt,
       serverNow: Date.now(),
-      question: { id: q.id, question: q.question, options: q.options, category: q.category },
+      isFinal: room.currentIndex === room.questions.length - 1,
+      doublePoints: room.doubleFinal && room.currentIndex === room.questions.length - 1,
       answered: this.answeredCount(room),
       total: this.connectedCount(room),
     };
+    if (room.gameType === 'ORDER_IT') {
+      const st = room.orders[room.currentIndex];
+      return {
+        ...base,
+        question: { id: q.id, question: st.round.title, options: [] as string[], category: st.round.category },
+        order: {
+          title: st.round.title,
+          category: st.round.category,
+          items: st.shuffledIds.map((id) => ({ id, text: st.textById[id] })),
+        },
+      };
+    }
+    if (room.gameType === 'SCRAMBLE') {
+      const w = room.words[room.currentIndex];
+      return {
+        ...base,
+        question: { id: q.id, question: w.clue || w.hint, options: [] as string[], category: w.category },
+        word: {
+          clue: w.clue || w.hint,
+          category: w.category,
+          length: w.word.length,
+          // Letters of the answer, shuffled (never in order).
+          letters: this.scrambleLetters(w.word),
+          hints: [...room.revealedHints],
+          maxGuesses: MAX_WORD_GUESSES,
+        },
+      };
+    }
+    return {
+      ...base,
+      question: { id: q.id, question: q.question, options: q.options, category: q.category },
+    };
+  }
+
+  private scrambleLetters(word: string): string[] {
+    const letters = word.split('');
+    for (let i = 0; i < 5; i++) {
+      const s = shuffle(letters);
+      if (s.join('') !== word) return s;
+    }
+    return letters.reverse();
   }
 
   private maybeResolveEarly(room: GroupRoom) {
@@ -495,12 +819,15 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     if (!this.rooms.has(room.pin) || room.status !== 'QUESTION') return;
     const q = room.questions[room.currentIndex];
     room.status = 'REVEAL';
+    this.clearHintTimers(room);
+    const isWord = room.gameType === 'SCRAMBLE';
 
-    const optionCounts = q.options.map(() => 0);
+    const optionCounts = isWord || room.gameType === 'ORDER_IT' ? [] : q.options.map(() => 0);
     for (const p of room.players.values()) {
       if (p.spectator) continue;
       if (p.answer) {
-        optionCounts[p.answer.option] = (optionCounts[p.answer.option] || 0) + 1;
+        if (optionCounts.length && p.answer.option >= 0) optionCounts[p.answer.option] = (optionCounts[p.answer.option] || 0) + 1;
+        if (!p.answer.correct && p.answer.points > 0) p.score += p.answer.points; // Order It partial credit
         if (p.answer.correct) {
           p.score += p.answer.points;
           p.streak += 1;
@@ -518,7 +845,8 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       const p = room.players.get(row.userId)!;
       return {
         ...row,
-        roundPoints: p.answer?.correct ? p.answer.points : 0,
+        roundPoints: p.answer ? p.answer.points : 0,
+        positionsCorrect: p.answer?.positionsCorrect,
         answeredOption: p.answer ? p.answer.option : -1,
         correct: Boolean(p.answer?.correct),
         answerMs: p.answer ? p.answer.atMs : null,
@@ -529,8 +857,16 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     this.server.to(this.channel(room)).emit('group:round_result', {
       questionIndex: room.currentIndex,
       totalQuestions: room.questions.length,
+      gameType: room.gameType,
       correctIndex: q.correctIndex,
-      explanation: q.explanation,
+      /** SCRAMBLE: the word everyone was guessing. */
+      answerText: isWord ? room.words[room.currentIndex]?.word : undefined,
+      /** ORDER_IT: the items in the correct order. */
+      answerOrder:
+        room.gameType === 'ORDER_IT' ? room.orders[room.currentIndex]?.round.items : undefined,
+      solvedCount: isWord ? leaderboard.filter((r) => r.correct).length : undefined,
+      explanation: room.showExplanations ? q.explanation : undefined,
+      doublePoints: room.doubleFinal && isLastQuestion(room),
       optionCounts,
       leaderboard,
       isLast,
@@ -619,6 +955,13 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       playerCount: this.competitorCount(room),
       hostWasSubscribed: room.hostWasSubscribed,
       settings: {
+        gameType: room.gameType,
+        difficulty: room.difficulty,
+        focus: room.focus,
+        mathTopics: room.mathTopics,
+        scoring: room.scoring,
+        showExplanations: room.showExplanations,
+        doubleFinal: room.doubleFinal,
         questionCount: room.questions.length,
         secondsPerQuestion: room.secondsPerQuestion,
         noteTitle: room.noteTitle || null,
@@ -646,7 +989,11 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     if (room.status === 'QUESTION') {
       client.emit('group:question', this.questionPayload(room));
       if (player.answer) {
-        client.emit('group:answer_ack', { questionIndex: room.currentIndex, selectedOption: player.answer.option });
+        client.emit('group:answer_ack', {
+          questionIndex: room.currentIndex,
+          selectedOption: player.answer.option,
+          correct: room.gameType === 'SCRAMBLE' ? player.answer.correct : undefined,
+        });
       }
     } else if (room.status === 'FINISHED') {
       client.emit('group:completed', {
@@ -679,6 +1026,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       answeredCount: 0,
       joinedAt: Date.now(),
       spectator,
+      wrongGuesses: 0,
     };
     room.players.set(userId, player);
     this.userRoom.set(userId, room.pin);
@@ -734,6 +1082,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
 
   private disposeRoom(room: GroupRoom) {
     if (room.timer) clearTimeout(room.timer);
+    this.clearHintTimers(room);
     this.server.in(this.channel(room)).socketsLeave(this.channel(room));
     for (const userId of room.players.keys()) {
       if (this.userRoom.get(userId) === room.pin) this.userRoom.delete(userId);
@@ -796,4 +1145,8 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     }
     return `GRP-${Date.now().toString(36).toUpperCase().slice(-6)}`;
   }
+}
+
+function isLastQuestion(room: { currentIndex: number; questions: unknown[] }): boolean {
+  return room.currentIndex === room.questions.length - 1;
 }

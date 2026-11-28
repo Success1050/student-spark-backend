@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
-import type { BattleQuestion, ConceptScrambleRound } from './dto/games.dto.js';
+import type { BattleQuestion, ConceptScrambleRound, OrderItRound, TrueFalseStatement } from './dto/games.dto.js';
 import {
   GameDifficulty,
   MemoryPair,
@@ -10,7 +10,9 @@ import {
   shuffle,
   validateBattleItems,
   validateMemoryPairs,
+  validateOrderRounds,
   validateScrambleRounds,
+  validateTrueFalse,
 } from './solo-game-generators.js';
 
 /** What a student studies, used to make "Play General" games relevant to them. */
@@ -25,7 +27,7 @@ export interface StudyProfile {
   label: string;
 }
 
-type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE';
+type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE' | 'ORDER' | 'TRUE_FALSE';
 
 interface PoolEntry<T> {
   items: T[];
@@ -58,7 +60,41 @@ export class GeneralGameContentService {
     private readonly openai: OpenAiService,
   ) {}
 
-  async getStudyProfile(userId?: string): Promise<StudyProfile> {
+  /** A host / player-chosen area of concentration, e.g. "Organic chemistry" or "WAEC English". */
+  static cleanFocus(focus?: string | null): string | null {
+    const f = String(focus || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return f.length >= 2 ? f : null;
+  }
+
+  static isGeneralKnowledge(focus?: string | null): boolean {
+    return /^(general|general knowledge|gk|general studies)$/i.test(String(focus || '').trim());
+  }
+
+  async getStudyProfile(userId?: string, focus?: string | null): Promise<StudyProfile> {
+    const base = await this.loadStudyProfile(userId);
+    const f = GeneralGameContentService.cleanFocus(focus);
+    if (f && GeneralGameContentService.isGeneralKnowledge(f)) {
+      return {
+        ...base,
+        subjects: [
+          'General knowledge: current affairs, Nigeria and Africa, world events, science and technology, history, geography, sports, arts, literature and everyday facts',
+        ],
+        label: 'General knowledge',
+      };
+    }
+    return f ? { ...base, subjects: [f], label: f } : base;
+  }
+
+  /** Topic chips for game settings: General knowledge first, then the student's own subjects. */
+  async topicSuggestions(userId?: string): Promise<{ label: string; level: string; suggestions: string[] }> {
+    const profile = await this.loadStudyProfile(userId);
+    const suggestions = ['General knowledge', ...profile.subjects.map((s) => s.slice(0, 40))].filter(
+      (v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i,
+    );
+    return { label: profile.label, level: profile.level, suggestions: suggestions.slice(0, 8) };
+  }
+
+  private async loadStudyProfile(userId?: string): Promise<StudyProfile> {
     const fallback: StudyProfile = {
       level: 'university or secondary school',
       className: null,
@@ -111,7 +147,7 @@ export class GeneralGameContentService {
       : `${who} (no courses listed — use broad, useful general knowledge: sciences, English, maths, current affairs, study skills, Nigerian civics)`;
   }
 
-  private key(kind: PoolKind, profile: StudyProfile, difficulty: GameDifficulty) {
+  private key(kind: PoolKind, profile: StudyProfile, difficulty: GameDifficulty | string) {
     const raw = [kind, difficulty, profile.level, profile.className || '', ...[...profile.subjects].sort()].join('|');
     return createHash('sha1').update(raw.toLowerCase()).digest('hex');
   }
@@ -120,7 +156,7 @@ export class GeneralGameContentService {
   private async pool<T>(
     kind: PoolKind,
     profile: StudyProfile,
-    difficulty: GameDifficulty,
+    difficulty: GameDifficulty | string,
     build: () => Promise<T[]>,
     minSize: number,
   ): Promise<T[]> {
@@ -161,7 +197,7 @@ export class GeneralGameContentService {
     return job;
   }
 
-  private levelGuide(difficulty: GameDifficulty) {
+  private levelGuide(difficulty: GameDifficulty | string) {
     return difficulty === 'EASY'
       ? 'EASY: core, foundational ideas.'
       : difficulty === 'HARD'
@@ -169,8 +205,12 @@ export class GeneralGameContentService {
         : 'MEDIUM: important ideas a good student should know.';
   }
 
-  async memoryPairs(userId: string | undefined, difficulty: GameDifficulty): Promise<{ pairs: MemoryPair[]; label: string }> {
-    const profile = await this.getStudyProfile(userId);
+  async memoryPairs(
+    userId: string | undefined,
+    difficulty: GameDifficulty,
+    focus?: string | null,
+  ): Promise<{ pairs: MemoryPair[]; label: string }> {
+    const profile = await this.getStudyProfile(userId, focus);
     const pairs = await this.pool<MemoryPair>(
       'MEMORY',
       profile,
@@ -207,8 +247,9 @@ Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}`,
   async scrambleRounds(
     userId: string | undefined,
     difficulty: GameDifficulty,
+    focus?: string | null,
   ): Promise<{ rounds: ConceptScrambleRound[]; label: string }> {
-    const profile = await this.getStudyProfile(userId);
+    const profile = await this.getStudyProfile(userId, focus);
     const [minLen, maxLen] = difficulty === 'EASY' ? [4, 7] : difficulty === 'HARD' ? [7, 12] : [5, 10];
     const rounds = await this.pool<ConceptScrambleRound>(
       'SCRAMBLE',
@@ -243,12 +284,17 @@ Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"
   }
 
   /** General multiple-choice questions for live battles (host's profile picks the subjects). */
-  async battleQuestions(userId: string | undefined, count: number): Promise<BattleQuestion[]> {
-    const profile = await this.getStudyProfile(userId);
+  async battleQuestions(
+    userId: string | undefined,
+    count: number,
+    opts: { difficulty?: GameDifficulty | null; focus?: string | null } = {},
+  ): Promise<BattleQuestion[]> {
+    const profile = await this.getStudyProfile(userId, opts.focus);
+    const difficulty = opts.difficulty || null;
     const questions = await this.pool<BattleQuestion>(
       'BATTLE',
       profile,
-      'MEDIUM',
+      difficulty || 'MIXED',
       async () => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
@@ -257,7 +303,7 @@ Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"
           systemPrompt:
             'You write competitive, fair, accurate 4-option quiz questions for Nigerian students. Reply with JSON only.',
           userPrompt: `Write 24 multiple-choice questions for a live quiz battle between classmates: ${this.describe(profile)}.
-Spread them across the subjects listed and mix easy, medium and hard.
+${profile.subjects.length > 1 ? 'Spread them across the subjects listed. ' : ''}${difficulty ? this.levelGuide(difficulty) : 'Mix easy, medium and hard.'}
 
 RULES
 - Exactly one correct option; the other 3 must be plausible but clearly wrong.
@@ -281,5 +327,136 @@ Reply ONLY with JSON: {"questions":[{"question":"...","options":["A","B","C","D"
         const options = shuffle([...q.options]);
         return { ...q, id: `general-battle-${i + 1}-${Date.now() % 100000}`, options, correctIndex: options.indexOf(answer) };
       });
+  }
+
+  /** Steps per Order It round by difficulty. */
+  private orderSize(difficulty: GameDifficulty | string) {
+    return difficulty === 'EASY' ? '3-4' : difficulty === 'HARD' ? '5-6' : '4-5';
+  }
+
+  private orderPrompt(count: number, difficulty: GameDifficulty | string, source: string) {
+    return `Create ${count} "put these in the right order" rounds ${source}.
+Each round: a short instruction ("title", max 14 words, e.g. "Put the stages of mitosis in order") and ${this.orderSize(difficulty)} short "items" (max 10 words each) listed in the CORRECT order.
+Good sequences: biological / chemical processes, historical events by date, steps of a method or algorithm, stages of a cycle, grammar or essay structure, life cycles, order of operations, size or rank orders.
+RULES
+- The correct order must be factual and unambiguous (no two valid orders).
+- Items must be distinct and must not contain numbers or words that give the order away ("first", "finally", step numbers, years unless the round is about dates).
+- "explanation": one short sentence on why that order is correct.
+- ${this.levelGuide(difficulty)}
+
+Reply ONLY with JSON: {"rounds":[{"title":"...","items":["...","...","..."],"category":"Biology","explanation":"..."}]}`;
+  }
+
+  private trueFalsePrompt(count: number, difficulty: GameDifficulty | string, source: string) {
+    return `Write ${count} quick TRUE-or-FALSE statements ${source}.
+RULES
+- Each statement is short (max 22 words), clear and unambiguous: definitely true or definitely false.
+- About half true and half false. False ones should be plausible (a common misconception, a swapped fact, a wrong number), never silly.
+- No trick wording, no double negatives, no "always/never" traps unless they are the actual point.
+- "explanation": one short sentence giving the correct fact.
+- ${this.levelGuide(difficulty)}
+
+Reply ONLY with JSON: {"statements":[{"statement":"...","isTrue":true,"explanation":"...","category":"Physics"}]}`;
+  }
+
+  /** Order It rounds from a note (not cached) or general content matched to the student (cached pool). */
+  async orderRounds(o: {
+    userId?: string;
+    difficulty: GameDifficulty;
+    focus?: string | null;
+    noteContext?: string;
+    noteTitle?: string;
+    count: number;
+  }): Promise<{ rounds: OrderItRound[]; label: string }> {
+    const system =
+      'You design fair, accurate sequencing games for Nigerian students. Orders must be factually correct. Reply with JSON only.';
+    if (o.noteContext) {
+      try {
+        const raw = await this.openai.chatCompletion({
+          taskType: 'QUIZ',
+          temperature: 0.5,
+          maxTokens: 1800,
+          systemPrompt: system,
+          userPrompt: `${this.orderPrompt(o.count + 2, o.difficulty, 'using ONLY facts from the note below')}
+
+NOTE:
+${o.noteContext}`,
+        });
+        const parsed = parseAiJson(raw);
+        const rounds = validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, o.noteTitle || 'Note', 'order-note');
+        if (rounds.length >= 3) return { rounds: shuffle(rounds).slice(0, o.count), label: o.noteTitle || 'Your note' };
+      } catch (err) {
+        this.logger.warn(`Order It (note) generation failed: ${(err as Error).message}`);
+      }
+    }
+    const profile = await this.getStudyProfile(o.userId, o.focus);
+    const rounds = await this.pool<OrderItRound>(
+      'ORDER',
+      profile,
+      o.difficulty,
+      async () => {
+        const raw = await this.openai.chatCompletion({
+          taskType: 'QUIZ',
+          temperature: 0.7,
+          maxTokens: 2600,
+          systemPrompt: system,
+          userPrompt: this.orderPrompt(14, o.difficulty, `for ${this.describe(profile)}`),
+        });
+        const parsed = parseAiJson(raw);
+        return validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, profile.subjects[0] || 'General', 'order');
+      },
+      5,
+    );
+    return { rounds: shuffle(rounds).slice(0, o.count), label: profile.label };
+  }
+
+  /** True/False statements from a note (not cached) or general content (cached pool). */
+  async trueFalseStatements(o: {
+    userId?: string;
+    difficulty: GameDifficulty;
+    focus?: string | null;
+    noteContext?: string;
+    noteTitle?: string;
+    count: number;
+  }): Promise<{ statements: TrueFalseStatement[]; label: string }> {
+    const system = 'You write accurate, fair true-or-false quiz statements for Nigerian students. Reply with JSON only.';
+    if (o.noteContext) {
+      try {
+        const raw = await this.openai.chatCompletion({
+          taskType: 'QUIZ',
+          temperature: 0.5,
+          maxTokens: Math.min(3500, 90 * (o.count + 4) + 200),
+          systemPrompt: system,
+          userPrompt: `${this.trueFalsePrompt(o.count + 4, o.difficulty, 'using ONLY facts from the note below')}
+
+NOTE:
+${o.noteContext}`,
+        });
+        const parsed = parseAiJson(raw);
+        const st = validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, o.noteTitle || 'Note', 'tf-note');
+        if (st.length >= Math.min(8, o.count)) return { statements: shuffle(st).slice(0, o.count), label: o.noteTitle || 'Your note' };
+      } catch (err) {
+        this.logger.warn(`True/False (note) generation failed: ${(err as Error).message}`);
+      }
+    }
+    const profile = await this.getStudyProfile(o.userId, o.focus);
+    const statements = await this.pool<TrueFalseStatement>(
+      'TRUE_FALSE',
+      profile,
+      o.difficulty,
+      async () => {
+        const raw = await this.openai.chatCompletion({
+          taskType: 'QUIZ',
+          temperature: 0.7,
+          maxTokens: 3800,
+          systemPrompt: system,
+          userPrompt: this.trueFalsePrompt(44, o.difficulty, `for ${this.describe(profile)}`),
+        });
+        const parsed = parseAiJson(raw);
+        return validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, profile.subjects[0] || 'General', 'tf');
+      },
+      12,
+    );
+    return { statements: shuffle(statements).slice(0, o.count), label: profile.label };
   }
 }

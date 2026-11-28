@@ -6,7 +6,7 @@ export type GameModeType =
   | 'SCHOLAR_LADDER';
 
 export class GenerateSoloGameDto {
-  mode: 'MEMORY_MATCH' | 'CONCEPT_SCRAMBLE' | 'SPEED_MATH';
+  mode: 'MEMORY_MATCH' | 'CONCEPT_SCRAMBLE' | 'SPEED_MATH' | 'QUIZ' | 'ORDER_IT' | 'TRUE_FALSE';
   noteId?: string;
   courseCode?: string;
   difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
@@ -20,10 +20,12 @@ export class GenerateSoloGameDto {
   timeLimitSeconds?: number;
   /** Speed Math topics: ARITHMETIC, PERCENTAGES, FRACTIONS, ALGEBRA, POWERS_ROOTS, GEOMETRY, NOTE. */
   topics?: string[];
+  /** Area of concentration for general (no-note) games, e.g. "Organic chemistry" (max 80 chars). */
+  focus?: string;
 }
 
 export class SubmitSoloScoreDto {
-  mode: 'MEMORY_MATCH' | 'CONCEPT_SCRAMBLE' | 'SPEED_MATH';
+  mode: 'MEMORY_MATCH' | 'CONCEPT_SCRAMBLE' | 'SPEED_MATH' | 'QUIZ' | 'ORDER_IT' | 'TRUE_FALSE';
   score: number;
   accuracy: number;
   timeSpentSeconds: number;
@@ -59,6 +61,25 @@ export interface SpeedMathQuestion {
   options: string[];
   correctIndex: number;
   category: string;
+}
+
+/** Order It: put the items in the right sequence. `items` is stored in the CORRECT order. */
+export interface OrderItRound {
+  id: string;
+  /** e.g. "Put the stages of mitosis in order" */
+  title: string;
+  items: string[];
+  category: string;
+  explanation?: string;
+}
+
+/** True or False Blitz statement. */
+export interface TrueFalseStatement {
+  id: string;
+  statement: string;
+  isTrue: boolean;
+  explanation?: string;
+  category?: string;
 }
 
 export interface BattleQuestion {
