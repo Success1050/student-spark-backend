@@ -18,6 +18,15 @@ import {
 import { CommunitiesGateway } from './gateways/communities.gateway.js';
 import { calculateRank } from '../games/games.service.js';
 
+/**
+ * Cut text to `max` characters without splitting an emoji / surrogate pair. A half emoji is an
+ * invalid string that Postgres rejects ("unexpected end of hex escape"), which made sends fail.
+ */
+function clip(text: string, max: number): string {
+  const chars = Array.from(String(text ?? ''));
+  return chars.length <= max ? chars.join('') : chars.slice(0, max).join('');
+}
+
 /** Short text for an attachment-only message (push previews, DM list). */
 function attachmentLabel(attachmentType?: string | null): string {
   switch (String(attachmentType || '').toUpperCase()) {
@@ -562,8 +571,8 @@ export class CommunitiesService {
           .dispatchNotification({
             userId: m.userId,
             schoolId: params.schoolId || undefined,
-            title: `#${params.channelName} · ${params.communityName}`.slice(0, 80),
-            body: `${params.senderName}: ${params.preview}`.slice(0, 140),
+            title: clip(`#${params.channelName} · ${params.communityName}`, 80),
+            body: clip(`${params.senderName}: ${params.preview}`, 140),
             category: 'COMMUNITY',
             deepLink: `/communities?channelId=${params.channelId}`,
             dataJson: {
@@ -862,7 +871,7 @@ export class CommunitiesService {
           userId: repliedToId,
           schoolId: channel.community.schoolId || undefined,
           title: `${message.sender?.fullName || 'Someone'} replied in #${channel.name} 💬`,
-          body: message.content.slice(0, 120),
+          body: clip(message.content, 120),
           category: 'COMMUNITY',
           deepLink: `/communities?channelId=${channelId}`,
           dataJson: {
@@ -894,7 +903,7 @@ export class CommunitiesService {
                 userId: m.userId,
                 schoolId: channel.community.schoolId || undefined,
                 title: `📢 #${channel.name} Announcement`,
-                body: `${message.sender?.fullName || 'Campus Staff'}: ${message.content.slice(0, 110)}`,
+                body: `${message.sender?.fullName || 'Campus Staff'}: ${clip(message.content, 110)}`,
                 category: 'SCHOOL',
                 deepLink: `/communities?channelId=${channelId}`,
                 dataJson: {
@@ -922,7 +931,7 @@ export class CommunitiesService {
         communityName: channel.community.name,
         schoolId: channel.community.schoolId,
         messageId: message.id,
-        preview: message.content ? message.content.slice(0, 110) : attachmentLabel(message.attachmentType),
+        preview: message.content ? clip(message.content, 110) : attachmentLabel(message.attachmentType),
         skipUserIds: skip,
       });
     }
@@ -1404,7 +1413,7 @@ export class CommunitiesService {
     await this.prisma.directConversation.update({
       where: { id: conversationId },
       data: {
-        lastMessageText: (content || attachmentLabel(dto.attachmentType)).slice(0, 140),
+        lastMessageText: clip(content || attachmentLabel(dto.attachmentType), 140),
         lastMessageAt: message.createdAt,
         lastSenderId: userId,
       },
@@ -1423,7 +1432,7 @@ export class CommunitiesService {
         void this.notifications.dispatchNotification({
           userId: recipientId,
           title: `New message from ${message.sender?.fullName || 'Study Peer'} 💬`,
-          body: content ? content.slice(0, 100) : attachmentLabel(dto.attachmentType),
+          body: content ? clip(content, 100) : attachmentLabel(dto.attachmentType),
           category: 'COMMUNITY',
           deepLink: `/communities?tab=DMS&dmId=${conversationId}`,
           dataJson: {

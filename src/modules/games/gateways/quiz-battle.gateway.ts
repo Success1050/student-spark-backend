@@ -27,6 +27,8 @@ interface ActiveBattleRoom {
   opponentScore: number;
   isAiOpponent?: boolean;
   questions: BattleQuestion[];
+  /** Questions are still being generated (AI). Joiners can enter; the duel starts when ready. */
+  preparing?: boolean;
   currentQuestionIndex: number;
   roundTimer?: NodeJS.Timeout;
   aiAnswerTimer?: NodeJS.Timeout;
@@ -129,11 +131,11 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       payload.userName,
       payload.avatarUrl,
     );
-    const questions = await this.gamesService.generateBattleQuestions(payload.noteId, undefined, 5, payload.userId);
-
     let pin = payload.roomPin || 'SPK-' + Math.floor(1000 + Math.random() * 9000);
     pin = pin.trim().toUpperCase();
 
+    // Register the room right away so a friend's PIN works instantly. Questions (AI, can take
+    // 10-20 s the first time) are prepared in the background; the duel starts once both are ready.
     const room: ActiveBattleRoom = {
       matchId: 'match-' + Date.now(),
       roomPin: pin,
@@ -143,7 +145,8 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       hostAvatar: resolvedUser.avatarUrl,
       hostScore: 0,
       opponentScore: 0,
-      questions,
+      questions: [],
+      preparing: true,
       currentQuestionIndex: 0,
     };
 
@@ -153,7 +156,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     client.emit('battle:hosted', {
       success: true,
       roomPin: pin,
-      totalQuestions: questions.length,
+      totalQuestions: 5,
       questionDurationSeconds: 15,
       host: {
         userId: room.hostUserId,
@@ -161,6 +164,49 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
         avatarUrl: room.hostAvatar,
       },
     });
+
+    let questions: BattleQuestion[] = [];
+    try {
+      questions = await this.gamesService.generateBattleQuestions(payload.noteId, undefined, 5, payload.userId);
+    } catch {
+      questions = [];
+    }
+    // Host left (or the room was replaced) while questions were being prepared.
+    if (this.activeRooms.get(pin) !== room) return;
+    if (!questions.length) {
+      this.server.to(`battle:${pin}`).emit('battle:error', {
+        message: 'Could not prepare questions for this battle. Please host again.',
+      });
+      this.activeRooms.delete(pin);
+      return;
+    }
+    room.questions = questions;
+    room.preparing = false;
+    if (room.opponentSocketId) this.beginDuel(pin);
+  }
+
+  /** Both players are in and questions are ready: announce the duel and start the countdown. */
+  private beginDuel(pin: string) {
+    const room = this.activeRooms.get(pin);
+    if (!room || room.preparing || !room.opponentSocketId) return;
+    this.server.to(`battle:${pin}`).emit('battle:ready', {
+      roomPin: pin,
+      host: {
+        userId: room.hostUserId,
+        userName: room.hostName,
+        avatarUrl: room.hostAvatar,
+        score: room.hostScore,
+      },
+      opponent: {
+        userId: room.opponentUserId,
+        userName: room.opponentName,
+        avatarUrl: room.opponentAvatar,
+        score: room.opponentScore,
+      },
+      totalQuestions: room.questions.length,
+      durationPerQuestion: 15,
+    });
+    this.startBattleCountdown(pin);
   }
 
   /**
@@ -208,27 +254,14 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
 
     client.join(`battle:${pin}`);
 
-    // Notify both players that duel is ready
-    this.server.to(`battle:${pin}`).emit('battle:ready', {
-      roomPin: pin,
-      host: {
-        userId: room.hostUserId,
-        userName: room.hostName,
-        avatarUrl: room.hostAvatar,
-        score: room.hostScore,
-      },
-      opponent: {
-        userId: room.opponentUserId,
-        userName: room.opponentName,
-        avatarUrl: room.opponentAvatar,
-        score: room.opponentScore,
-      },
-      totalQuestions: room.questions.length,
-      durationPerQuestion: 15,
-    });
-
-    // Start 3-second countdown then question 1
-    this.startBattleCountdown(pin);
+    if (room.preparing) {
+      // Questions still being written: both wait a few seconds, then the duel starts automatically.
+      this.server.to(`battle:${pin}`).emit('battle:preparing', {
+        message: 'Both players are in! Preparing your questions…',
+      });
+      return;
+    }
+    this.beginDuel(pin);
   }
 
   /**

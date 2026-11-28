@@ -145,8 +145,8 @@ export class NotificationsService {
     const {
       userId,
       schoolId,
-      title,
-      body,
+      title: rawTitle,
+      body: rawBody,
       category = 'GENERAL',
       deepLink = null,
       dataJson = null,
@@ -155,6 +155,15 @@ export class NotificationsService {
       emailCtaLabel,
       emailCtaUrl,
     } = params;
+
+    // Drop lone UTF-16 surrogates (half an emoji left by text truncation upstream):
+    // Postgres rejects them with "unexpected end of hex escape".
+    const wellFormed = (v: unknown) =>
+      typeof v === 'string'
+        ? v.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+        : v;
+    const title = wellFormed(rawTitle) as string;
+    const body = wellFormed(rawBody) as string;
 
     if (!userId || !title || !body) {
       return null;

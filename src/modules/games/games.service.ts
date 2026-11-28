@@ -1233,9 +1233,17 @@ Return ONLY valid JSON matching this structure:
     }
 
     // General: AI questions matched to the host's courses (cached pool), then the fixed pool as a last resort.
-    const general = await this.generalContent
+    const generalJob = this.generalContent
       .battleQuestions(userId, total, { difficulty: opts.difficulty, focus: opts.focus })
       .catch(() => [] as BattleQuestion[]);
+    // With no chosen topic, don't keep players waiting on a cold AI pool (first game can take
+    // 20-30 s): after 12 s use the standard set. The AI keeps filling the cache for the next game.
+    const general = opts.focus
+      ? await generalJob
+      : await Promise.race([
+          generalJob,
+          new Promise<BattleQuestion[]>((resolve) => setTimeout(() => resolve([]), 12_000)),
+        ]);
     if (general.length >= total) return general;
     const shuffled = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]);
     return [...general, ...shuffled].slice(0, total);
