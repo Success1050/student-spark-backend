@@ -102,20 +102,31 @@ export class UsageTrackingService {
           schoolSnap &&
           !schoolSnap.enabledModules.includes('AI_STUDY_TOOLS')
         ) {
-          throw new ForbiddenException({
-            code: 'MODULE_LOCKED',
-            requiredModules: ['AI_STUDY_TOOLS'],
-            isPlanExpired: Boolean(schoolSnap.isPlanExpired),
-            tierName: schoolSnap.tierName,
-            message: schoolSnap.isPlanExpired
-              ? `Your institution's subscription plan (${schoolSnap.tierName}) has expired. Contact your School Administrator to renew AI Study Tools.`
-              : `AI Study Tools is not included in your institution's current plan (${schoolSnap.tierName}).`,
-          });
+          // The school doesn't cover AI tools (plan ended or not included). A student's OWN paid
+          // plan still counts: "whichever covers you wins" for personal learning features.
+          const personal = await this.entitlements.getIndependentEntitlementSnapshot(userId);
+          const hasOwnPlan = Boolean(personal && !personal.isFreeTier && !personal.isPlanExpired);
+          if (!hasOwnPlan) {
+            throw new ForbiddenException({
+              code: 'MODULE_LOCKED',
+              requiredModules: ['AI_STUDY_TOOLS'],
+              isPlanExpired: Boolean(schoolSnap.isPlanExpired),
+              tierName: schoolSnap.tierName,
+              // Lets the app offer "Ask my school to renew" + "Continue with my own plan".
+              schoolCoverageEnded: true,
+              canSubscribePersonally: true,
+              message: schoolSnap.isPlanExpired
+                ? `Your school's plan (${schoolSnap.tierName}) has ended. Ask your school to renew, or get your own plan to keep using AI Study Tools.`
+                : `AI Study Tools isn't included in your school's plan (${schoolSnap.tierName}). Ask your school to upgrade, or get your own plan.`,
+            });
+          }
+          // Fall through to the student's own plan limits below.
+        } else {
+          return { plan: userPlan, limit: Infinity, usedToday: 0 };
         }
-        return { plan: userPlan, limit: Infinity, usedToday: 0 };
       }
 
-      // Independent Learner
+      // Independent learner, or a school student using their own plan
       if (!flags.enforceIndependentSubscriptions) {
         return { plan: userPlan, limit: Infinity, usedToday: 0 };
       }

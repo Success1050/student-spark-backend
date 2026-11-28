@@ -1640,6 +1640,23 @@ model GameMatch {
   @@map("game_matches")
 }
 
+/// One row per verified personal-plan payment. The unique Paystack reference makes crediting idempotent.
+model SubscriptionPayment {
+  id           String   @id @default(uuid())
+  userId       String
+  reference    String   @unique
+  planCode     String
+  billingCycle String
+  amountKobo   Int
+  currency     String   @default("NGN")
+  periodStart  DateTime
+  periodEnd    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@map("subscription_payments")
+}
+
 /// One row each time a user starts a game that has an access rule (used for free daily plays).
 model GamePlayLog {
   id        String   @id @default(uuid())

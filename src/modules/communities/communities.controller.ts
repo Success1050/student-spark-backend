@@ -135,6 +135,12 @@ export class CommunitiesController {
     return this.communitiesService.discoverPeers(userId, { search, scope });
   }
 
+  /** Public chat profile of someone you DM / study with (DM header sheet). */
+  @Get('users/:userId/profile')
+  getChatProfile(@UserId() userId: string, @Param('userId') targetId: string) {
+    return this.communitiesService.getChatProfile(userId, targetId);
+  }
+
   @Get('dms')
   listDms(@UserId() userId: string) {
     return this.communitiesService.listDmConversations(userId);

@@ -16,6 +16,7 @@ import {
   UploadCommunityMediaDto,
 } from './dto/communities.dto.js';
 import { CommunitiesGateway } from './gateways/communities.gateway.js';
+import { calculateRank } from '../games/games.service.js';
 
 /** Short text for an attachment-only message (push previews, DM list). */
 function attachmentLabel(attachmentType?: string | null): string {
@@ -1178,6 +1179,90 @@ export class CommunitiesService {
         unreadCount: unreadMap.get(c.id) || 0,
       };
     });
+  }
+
+  /**
+   * Who am I chatting with? A safe public profile (no email / phone) for the DM header sheet.
+   * Visible when the viewer shares a DM with them, is in the same school, or shares a community.
+   */
+  async getChatProfile(viewerId: string, targetId: string) {
+    if (!viewerId || !targetId) throw new NotFoundException('User not found.');
+    const [viewer, target] = await Promise.all([
+      this.prisma.user.findUnique({ where: { id: viewerId }, select: { id: true, schoolId: true, role: true } }),
+      this.prisma.user.findUnique({
+        where: { id: targetId },
+        select: {
+          id: true,
+          fullName: true,
+          username: true,
+          avatarUrl: true,
+          role: true,
+          schoolId: true,
+          xpPoints: true,
+          streak: true,
+          isSuspended: true,
+          createdAt: true,
+          school: { select: { id: true, name: true, logoUrl: true, institutionType: true } },
+          schoolClass: {
+            select: { name: true, levelCode: true, department: { select: { name: true } } },
+          },
+          courses: true,
+        },
+      }),
+    ]);
+    if (!viewer || !target || target.isSuspended) throw new NotFoundException('User not found.');
+
+    const [a, b] = viewerId < targetId ? [viewerId, targetId] : [targetId, viewerId];
+    const [conversation, sharedCommunities] = await Promise.all([
+      this.prisma.directConversation.findUnique({
+        where: { participantAId_participantBId: { participantAId: a, participantBId: b } },
+        select: { id: true, createdAt: true },
+      }),
+      this.prisma.studyCommunity.findMany({
+        where: {
+          AND: [{ members: { some: { userId: viewerId } } }, { members: { some: { userId: targetId } } }],
+        },
+        select: { id: true, name: true, zone: true },
+        take: 6,
+      }),
+    ]);
+    const sameSchool = Boolean(viewer.schoolId && viewer.schoolId === target.schoolId);
+    const allowed =
+      viewerId === targetId || viewer.role === 'SUPER_ADMIN' || Boolean(conversation) || sameSchool || sharedCommunities.length > 0;
+    if (!allowed) throw new ForbiddenException('You can only view people you chat or study with.');
+
+    const rank = calculateRank(target.xpPoints || 0);
+    const levelLabel = target.school?.institutionType === 'SECONDARY' ? 'Class' : 'Level';
+    return {
+      id: target.id,
+      fullName: target.fullName || target.username || 'Student',
+      username: target.username,
+      avatarUrl: target.avatarUrl,
+      role: target.role,
+      isOnline: this.gateway.isUserOnline(target.id),
+      memberSince: target.createdAt,
+      school: target.school
+        ? {
+            id: target.school.id,
+            name: target.school.name,
+            logoUrl: target.school.logoUrl,
+            institutionType: target.school.institutionType,
+          }
+        : null,
+      sameSchool,
+      classInfo: target.schoolClass
+        ? {
+            label: levelLabel,
+            name: target.schoolClass.name,
+            level: target.schoolClass.levelCode,
+            department: target.schoolClass.department?.name || null,
+          }
+        : null,
+      courses: (target.courses || []).slice(0, 6),
+      arcade: { rankName: rank.rankName, xp: target.xpPoints || 0, streak: target.streak || 0 },
+      sharedCommunities: sharedCommunities.map((c) => ({ id: c.id, name: c.name, zone: c.zone })),
+      chattingSince: conversation?.createdAt || null,
+    };
   }
 
   async startOrGetDm(userId: string, recipientId: string) {

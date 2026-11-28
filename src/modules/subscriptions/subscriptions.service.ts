@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, Optional } from '@nestjs/common';
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
@@ -219,6 +219,19 @@ export class SubscriptionsService {
     }
   }
 
+  /** Expected price in kobo for a plan + cycle (same numbers the app shows on the Plans screen). */
+  private expectedAmountKobo(plan: { price: number; yearlyPriceNaira: number }, cycle: 'monthly' | 'yearly') {
+    const naira = cycle === 'yearly' ? (plan.yearlyPriceNaira > 0 ? plan.yearlyPriceNaira : plan.price * 9) : plan.price;
+    return Math.round(naira * 100);
+  }
+
+  /**
+   * Verifies a personal-plan payment with Paystack and activates the plan. Safe for real money:
+   * - the plan must exist, be active and paid; the cycle must be monthly / yearly;
+   * - Paystack must report success in NGN for at least the plan's price;
+   * - each Paystack reference can be credited ONCE (unique row), so replays and other users can't reuse it;
+   * - renewing the same plan early adds the new period onto the time left.
+   */
   async verifyPaystackPayment(params: {
     reference: string;
     userId: string;
@@ -226,13 +239,33 @@ export class SubscriptionsService {
     selectedPlan?: string;
     billingCycle: 'monthly' | 'yearly';
   }) {
-    const { reference, userId, billingCycle } = params;
-    const resolvedPlanType = params.planType || params.selectedPlan;
+    const { userId } = params;
+    const reference = String(params.reference || '').trim();
+    const planCode = String(params.planType || params.selectedPlan || '').trim().toLowerCase();
+    const billingCycle = params.billingCycle === 'yearly' ? 'yearly' : params.billingCycle === 'monthly' ? 'monthly' : null;
 
-    if (!reference || !userId || !resolvedPlanType || !billingCycle) {
-      throw new BadRequestException(
-        'Missing required fields: reference, userId, planType, billingCycle',
-      );
+    if (!reference || !userId || !planCode || !billingCycle) {
+      throw new BadRequestException('Missing required fields: reference, planType, billingCycle (monthly or yearly).');
+    }
+    if (!(['premium', 'pro'] as string[]).includes(planCode)) {
+      throw new BadRequestException('Choose a paid plan to subscribe.');
+    }
+    const plan = await this.prisma.subscriptionPlan.findUnique({ where: { code: planCode } });
+    if (!plan || !plan.isActive || plan.isDefaultFree || plan.price <= 0) {
+      throw new BadRequestException('That plan is not available right now.');
+    }
+
+    // Already credited? Same user → return the current subscription (idempotent); anyone else → refuse.
+    const existing = await this.prisma.subscriptionPayment.findUnique({ where: { reference } });
+    if (existing) {
+      if (existing.userId !== userId) {
+        throw new ConflictException('This payment reference has already been used.');
+      }
+      const current = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { plan: true, billingCycle: true, subscriptionStart: true, subscriptionEnd: true },
+      });
+      return { success: true, message: 'Payment already verified.', alreadyProcessed: true, subscription: current };
     }
 
     const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
@@ -240,65 +273,97 @@ export class SubscriptionsService {
       throw new BadRequestException('PAYSTACK_SECRET_KEY is not configured on the server');
     }
 
-    const verifyResponse = await axios.get(
-      `https://api.paystack.co/transaction/verify/${reference}`,
-      {
-        headers: {
-          Authorization: `Bearer ${paystackSecret}`,
-          'Content-Type': 'application/json',
-        },
-      },
-    );
-
-    const verifyData = verifyResponse.data;
-    if (!verifyData.status || verifyData.data?.status !== 'success') {
-      throw new BadRequestException({
-        error: 'Payment verification failed or transaction was not successful.',
-        details: verifyData.message,
+    const verifyResponse = await axios
+      .get(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+        headers: { Authorization: `Bearer ${paystackSecret}`, 'Content-Type': 'application/json' },
+        timeout: 15000,
+      })
+      .catch((err) => {
+        this.logger.warn(`Paystack verify failed for ${reference}: ${err?.message}`);
+        throw new BadRequestException('Could not confirm this payment with Paystack. If you were charged, contact support with your reference.');
       });
+
+    const tx = verifyResponse.data?.data;
+    if (!verifyResponse.data?.status || tx?.status !== 'success') {
+      throw new BadRequestException('Payment was not successful.');
+    }
+    const currency = String(tx?.currency || 'NGN').toUpperCase();
+    const amountPaidKobo = Number(tx?.amount) || 0;
+    const expectedKobo = this.expectedAmountKobo(plan, billingCycle);
+    if (currency !== 'NGN' || amountPaidKobo < expectedKobo) {
+      this.logger.warn(
+        `Underpaid subscription ${reference}: paid ${amountPaidKobo} ${currency}, expected ${expectedKobo} NGN for ${planCode}/${billingCycle}`,
+      );
+      throw new BadRequestException(
+        `The amount paid doesn't match the ${plan.name} ${billingCycle} price. Contact support with your reference if you were charged.`,
+      );
     }
 
-    const now = new Date();
-    const subscriptionEnd = new Date(now);
-    if (billingCycle === 'yearly') {
-      subscriptionEnd.setFullYear(subscriptionEnd.getFullYear() + 1);
-    } else {
-      subscriptionEnd.setDate(subscriptionEnd.getDate() + 30);
-    }
-
-    const normalizedPlan = resolvedPlanType.toLowerCase() as SubscriptionPlanType;
-    const normalizedCycle = billingCycle as BillingCycle;
-
-    const updatedUser = await this.prisma.user.update({
+    // Renewing the same plan before it ends adds onto the remaining time; otherwise start now.
+    const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      data: {
-        plan: normalizedPlan,
-        billingCycle: normalizedCycle,
-        subscriptionStart: now,
-        subscriptionEnd,
-      },
+      select: { plan: true, subscriptionEnd: true },
     });
+    const now = new Date();
+    const stillActiveSamePlan =
+      user?.plan === planCode && user?.subscriptionEnd && user.subscriptionEnd.getTime() > now.getTime();
+    const periodStart = stillActiveSamePlan ? new Date(user!.subscriptionEnd!) : now;
+    const periodEnd = new Date(periodStart);
+    if (billingCycle === 'yearly') periodEnd.setFullYear(periodEnd.getFullYear() + 1);
+    else periodEnd.setDate(periodEnd.getDate() + 30);
+
+    let updatedUser;
+    try {
+      [, updatedUser] = await this.prisma.$transaction([
+        this.prisma.subscriptionPayment.create({
+          data: {
+            userId,
+            reference,
+            planCode,
+            billingCycle,
+            amountKobo: amountPaidKobo,
+            currency,
+            periodStart,
+            periodEnd,
+          },
+        }),
+        this.prisma.user.update({
+          where: { id: userId },
+          data: {
+            plan: planCode as SubscriptionPlanType,
+            billingCycle: billingCycle as BillingCycle,
+            subscriptionStart: stillActiveSamePlan ? undefined : now,
+            subscriptionEnd: periodEnd,
+          },
+        }),
+      ]);
+    } catch (err: any) {
+      // Two requests raced with the same reference: the other one credited it.
+      if (err?.code === 'P2002') {
+        const winner = await this.prisma.subscriptionPayment.findUnique({ where: { reference } });
+        if (winner && winner.userId === userId) {
+          return { success: true, message: 'Payment already verified.', alreadyProcessed: true };
+        }
+        throw new ConflictException('This payment reference has already been used.');
+      }
+      throw err;
+    }
 
     this.entitlements?.invalidateUser(userId);
 
-    const amountPaidKobo: number = Number(verifyData.data?.amount) || 0;
+    // Credited exactly once per payment (the unique row above guards replays).
     if (updatedUser.referredById && amountPaidKobo > 0) {
-      await this.creditReferrerOnSubscription(
-        updatedUser.referredById,
-        updatedUser.id,
-        amountPaidKobo,
-        reference,
-      );
+      await this.creditReferrerOnSubscription(updatedUser.referredById, updatedUser.id, amountPaidKobo, reference);
     }
 
     void this.notifications.dispatchNotification({
       userId: updatedUser.id,
-      title: `🚀 Upgraded to ${normalizedPlan.toUpperCase()} (${normalizedCycle})!`,
-      body: `Your payment was verified and your ${normalizedPlan.toUpperCase()} subscription is now active until ${subscriptionEnd.toLocaleDateString('en-GB')}.`,
+      title: `🚀 ${plan.name} (${billingCycle}) is active!`,
+      body: `Your payment was verified. ${plan.name} is active until ${periodEnd.toLocaleDateString('en-GB')}.`,
       category: 'FINANCE',
       deepLink: '/(main)/Profile',
       channels: { inApp: true, push: true, email: true },
-      emailSubject: `StudentSpark Receipt: ${normalizedPlan.toUpperCase()} Subscription Activated`,
+      emailSubject: `StudentSpark Receipt: ${plan.name} Subscription Activated`,
     });
 
     return {
