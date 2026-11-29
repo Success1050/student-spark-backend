@@ -67,6 +67,13 @@ export class AuthController {
     return this.authService.firstLoginChangePassword(userId, dto.newPassword);
   }
 
+  /** Ends this device's session (token stops working at once). Safe to call with an expired token. */
+  @Public()
+  @Post('auth/logout')
+  logout(@Headers('authorization') authHeader?: string) {
+    return this.authService.logout(authHeader);
+  }
+
   @Get('auth/session')
   getSession(@Headers('authorization') authHeader?: string) {
     return this.authService.getSessionFromToken(authHeader);

@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import AdmZip from 'adm-zip';
 import * as bcrypt from 'bcryptjs';
+import { AuthSessionsService } from '../auth/auth-sessions.service.js';
 import { SignJWT } from 'jose';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
@@ -73,6 +74,7 @@ export class SchoolsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly sessions: AuthSessionsService,
   ) {}
 
   /**
@@ -1937,6 +1939,7 @@ export class SchoolsService {
         data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
       });
       await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+      await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
     }
     if (!user) {
       user = await this.prisma.user.create({
@@ -2479,6 +2482,7 @@ export class SchoolsService {
         data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
       });
       await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+      await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
     }
     if (!user) {
       user = await this.prisma.user.create({
@@ -3647,7 +3651,9 @@ export class SchoolsService {
         'studentspark-default-secret-key',
     );
 
+    const sid = await this.sessions.startSession(result.user.id, campaign.schoolId);
     const accessToken = await new SignJWT({
+      sid,
       sub: result.user.id,
       email: result.user.email,
       role: 'STUDENT',
@@ -3858,6 +3864,7 @@ export class SchoolsService {
     await this.prisma.membership.updateMany({ where: { schoolId, userId: user.id }, data: { mustChangePassword: true } });
     // Sign the person out everywhere: old sessions must not survive a password reset.
     await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+    await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
     return {
       success: true,
       credentialSlip: {

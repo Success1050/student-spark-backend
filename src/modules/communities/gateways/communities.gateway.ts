@@ -9,6 +9,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { jwtVerify } from 'jose';
+import { AuthSessionsService } from '../../auth/auth-sessions.service.js';
 import { Server, Socket } from 'socket.io';
 import { getJwtSecretKey } from '../../../common/utils/user-extractor.util.js';
 import { PrismaService } from '../../../database/prisma.service.js';
@@ -42,7 +43,10 @@ export class CommunitiesGateway implements OnGatewayConnection, OnGatewayDisconn
   @WebSocketServer()
   server: Server;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly sessions: AuthSessionsService,
+  ) {}
 
   // ---------------------------------------------------------------------------
   // Connection & auth
@@ -59,6 +63,8 @@ export class CommunitiesGateway implements OnGatewayConnection, OnGatewayDisconn
       const { payload } = await jwtVerify(token, getJwtSecretKey(), { algorithms: ['HS256'] });
       const userId = typeof payload?.sub === 'string' ? payload.sub : '';
       if (!userId || (payload as any).type === 'refresh') return null;
+      // Device signed out by a newer sign-in for the same school: no live chat for it.
+      if ((await this.sessions.check(userId, payload as any).catch(() => 'OK')) !== 'OK') return null;
       const user = await this.prisma.user.findUnique({
         where: { id: userId },
         select: { id: true, schoolId: true, role: true, fullName: true, isSuspended: true },

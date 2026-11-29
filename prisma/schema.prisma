@@ -684,6 +684,7 @@ model User {
   notifyEmail                 Boolean              @default(true)
 
   refreshTokens                 RefreshToken[]
+  authSessions                  AuthSession[]
   devicePushTokens              DevicePushToken[]
   usageTracking                 UsageTracking[]
   userCourses                   UserCourse[]
@@ -927,6 +928,24 @@ model RefreshToken {
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+/// One signed-in device per account per tenant (school, or "personal" for independent use).
+/// Signing in again for the same tenant revokes the older session ("newest device wins").
+model AuthSession {
+  id            String    @id @default(uuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// schoolId of the tenant the user signed in for, or "personal".
+  tenantKey     String
+  deviceLabel   String?
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+  /// REPLACED (signed in on another device) | LOGOUT | RESET (password reset / admin sign-out)
+  revokedReason String?
+
+  @@index([userId, tenantKey, createdAt])
+  @@map("auth_sessions")
 }
 
 model DevicePushToken {

@@ -9,6 +9,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { jwtVerify } from 'jose';
+import { AuthSessionsService } from '../../auth/auth-sessions.service.js';
 import { Server, Socket } from 'socket.io';
 import { getJwtSecretKey } from '../../../common/utils/user-extractor.util.js';
 import { randomBytes } from 'crypto';
@@ -151,6 +152,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     private readonly groupBattle: GroupBattleService,
     private readonly gameAccess: GameAccessService,
     private readonly generalContent: GeneralGameContentService,
+    private readonly sessions: AuthSessionsService,
   ) {
     this.sweeper = setInterval(() => this.sweep(), 60_000);
     this.sweeper.unref?.();
@@ -176,6 +178,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       const { payload } = await jwtVerify(token, getJwtSecretKey(), { algorithms: ['HS256'] });
       const userId = typeof payload?.sub === 'string' ? payload.sub : '';
       if (!userId || (payload as any).type === 'refresh') return null;
+      if ((await this.sessions.check(userId, payload as any).catch(() => 'OK')) !== 'OK') return null;
       return { userId };
     } catch {
       return null;

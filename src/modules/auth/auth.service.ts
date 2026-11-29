@@ -20,6 +20,7 @@ import {
 } from './dto/auth.dto.js';
 import { EmailNotificationProvider } from '../notifications/providers/email-notification.provider.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { AuthSessionsService } from './auth-sessions.service.js';
 import {
   INDEPENDENT_FEATURE_CATALOG,
   SCHOOL_MODULE_CATALOG,
@@ -37,6 +38,7 @@ export class AuthService {
     private readonly emailProvider: EmailNotificationProvider,
     private readonly notifications: NotificationsService,
     private readonly entitlements: SchoolEntitlementsService,
+    private readonly sessions: AuthSessionsService,
   ) {}
 
   private assertSchoolNotSuspended(
@@ -107,6 +109,8 @@ export class AuthService {
     plan: string;
   }) {
     const secret = this.getJwtSecret();
+    // One device per account per tenant: this sign-in replaces older sessions for the tenant.
+    const sid = await this.sessions.startSession(user.id, user.schoolId ?? null);
 
     const accessToken = await new SignJWT({
       sub: user.id,
@@ -114,6 +118,7 @@ export class AuthService {
       role: user.role,
       schoolId: user.schoolId ?? null,
       plan: user.plan,
+      sid,
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
@@ -485,7 +490,11 @@ export class AuthService {
     );
 
     const secret = this.getJwtSecret();
+    // One device per account per tenant: signing in here signs out this account's other device
+    // for the SAME school. Sessions for other schools (tenants) are untouched.
+    const sid = await this.sessions.startSession(targetUser.id, activeSchool?.id || null);
     const accessToken = await new SignJWT({
+      sid,
       sub: targetUser.id,
       email: targetUser.email,
       role: effectiveRole,
@@ -585,7 +594,7 @@ export class AuthService {
       throw new BadRequestException('Verification session expired. Please sign in again.');
     }
 
-    return this.generateAndSendLoginOtp(otpRecord.user);
+    return this.generateAndSendLoginOtp(otpRecord.user, otpRecord.membershipId);
   }
 
   async getSessionFromToken(authHeader?: string) {
@@ -844,7 +853,20 @@ export class AuthService {
       this.assertSchoolNotSuspended(targetMembership?.school || targetUser.school);
     }
 
-    return this.generateAndSendLoginOtp(targetUser);
+    return this.generateAndSendLoginOtp(targetUser, targetMembership?.id);
+  }
+
+  /** Sign out this device: its session ends so the token stops working immediately. */
+  async logout(authHeader?: string) {
+    if (!authHeader?.startsWith('Bearer ')) return { success: true };
+    try {
+      const { payload } = await jwtVerify(authHeader.slice(7).trim(), this.getJwtSecret());
+      const sid = typeof (payload as any).sid === 'string' ? (payload as any).sid : null;
+      if (sid && payload.sub) await this.sessions.endSession(sid, String(payload.sub));
+    } catch {
+      // already invalid: nothing to end
+    }
+    return { success: true };
   }
 
   async firstLoginChangePassword(userId: string, newPassword: string) {

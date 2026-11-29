@@ -5,6 +5,7 @@ import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { envConfig } from './config/index.js';
 import { PrismaModule } from './database/prisma.module.js';
+import { AuthSessionsModule } from './modules/auth/auth-sessions.service.js';
 import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
 import { StorageModule } from './modules/storage/storage.module.js';
 import { UsageTrackingModule } from './modules/usage-tracking/usage-tracking.module.js';
@@ -47,6 +48,7 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     ScheduleModule.forRoot(),
     // Core Global Infrastructure
     PrismaModule,
+    AuthSessionsModule,
     EntitlementsModule,
     StorageModule,
     UsageTrackingModule,

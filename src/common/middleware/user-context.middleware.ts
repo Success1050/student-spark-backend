@@ -2,6 +2,10 @@ import { Injectable, NestMiddleware, Optional } from '@nestjs/common';
 import { SchoolEntitlementsService } from '../../modules/entitlements/school-entitlements.service.js';
 import { jwtVerify } from 'jose';
 import { extractUserId, getJwtSecretKey } from '../utils/user-extractor.util.js';
+import {
+  AuthSessionsService,
+  SESSION_REPLACED_MESSAGE,
+} from '../../modules/auth/auth-sessions.service.js';
 
 const EXEMPT_SUSPENSION_PATH_SEGMENTS = [
   '/auth/login',
@@ -9,6 +13,18 @@ const EXEMPT_SUSPENSION_PATH_SEGMENTS = [
   '/auth/verify-login-otp',
   '/auth/resend-login-otp',
   '/auth/entitlements',
+  '/schools/lookup',
+];
+
+/** Paths a signed-out (replaced) device may still call. */
+const SESSION_EXEMPT_PATH_SEGMENTS = [
+  '/auth/login',
+  '/auth/institution-login',
+  '/auth/verify-login-otp',
+  '/auth/resend-login-otp',
+  '/auth/register',
+  '/auth/logout',
+  '/auth/forgot-password',
   '/schools/lookup',
 ];
 
@@ -23,6 +39,8 @@ export class UserContextMiddleware implements NestMiddleware {
   constructor(
     @Optional()
     private readonly entitlements?: SchoolEntitlementsService,
+    @Optional()
+    private readonly sessions?: AuthSessionsService,
   ) {}
 
   async use(req: any, res: any, next: () => void) {
@@ -42,6 +60,33 @@ export class UserContextMiddleware implements NestMiddleware {
         }
         const tokenUserId = anyPayload.sub || anyPayload.id;
         const tokenSchoolId = anyPayload.activeTenantId || anyPayload.schoolId;
+        // One device per account per tenant: a token from a device that has since been replaced
+        // (same account signed in for the same school elsewhere) or signed out is rejected.
+        const requestPath = String(req.originalUrl || req.url || '');
+        if (
+          tokenUserId &&
+          this.sessions &&
+          String(anyPayload.role || '').toUpperCase() !== 'SUPER_ADMIN' &&
+          !SESSION_EXEMPT_PATH_SEGMENTS.some((seg) => requestPath.includes(seg))
+        ) {
+          let state: string = 'OK';
+          try {
+            state = await this.sessions.check(String(tokenUserId), anyPayload);
+          } catch {
+            state = 'OK'; // transient DB issue: don't sign everyone out
+          }
+          if (state !== 'OK') {
+            return res.status(401).json({
+              success: false,
+              statusCode: 401,
+              code: state === 'REPLACED' ? 'SESSION_REPLACED' : 'SESSION_REVOKED',
+              message:
+                state === 'REPLACED'
+                  ? SESSION_REPLACED_MESSAGE
+                  : 'You have been signed out. Please sign in again.',
+            });
+          }
+        }
         if (tokenUserId) {
           req.authVerified = true;
           req.user = {
