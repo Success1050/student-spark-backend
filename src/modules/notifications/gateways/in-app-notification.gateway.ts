@@ -15,6 +15,7 @@ import {
   SESSION_REPLACED_MESSAGE,
   tenantKeyFromPayload,
 } from '../../auth/auth-sessions.service.js';
+import { SparkCreditsService } from '../../credits/spark-credits.service.js';
 
 /**
  * Real-Time In-App Notification Gateway (Socket.io)
@@ -29,7 +30,15 @@ export class InAppNotificationGateway
   @WebSocketServer()
   server: Server;
 
-  constructor(private readonly sessions: AuthSessionsService) {
+  constructor(
+    private readonly sessions: AuthSessionsService,
+    private readonly credits: SparkCreditsService,
+  ) {
+    // Spark Credits balance changed (spent, refunded, bought, gifted): update the phone instantly.
+    this.credits.onBalanceChange((e) => {
+      if (!this.server) return;
+      this.server.to(`user:${e.userId}`).emit('credits:balance', { balance: e.balance, delta: e.delta, kind: e.kind });
+    });
     // Newest device wins: when an account signs in again for the same school, tell the older
     // device right away (it signs itself out) and drop its live connection.
     this.sessions.onKick((e) => void this.kickOldDevices(e));

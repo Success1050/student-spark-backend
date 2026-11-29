@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { UsageTrackingService } from '../usage-tracking/usage-tracking.service.js';
+import { SparkCreditsService } from '../credits/spark-credits.service.js';
 
 /** Every game a super admin can lock. Keep in sync with the super-admin console and the app. */
 export const GAME_KEYS = [
@@ -44,6 +45,10 @@ export interface GameAccessState extends GameAccessRule {
   locked: boolean;
   playsToday: number;
   freePlaysLeft: number | null;
+  /** Free plays used up, but Spark Credits will pay for the next game. */
+  payWithCredits?: boolean;
+  creditCost?: number | null;
+  creditBalance?: number;
   reason: string | null;
 }
 
@@ -84,6 +89,7 @@ export class GameAccessService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly usageTracking: UsageTrackingService,
+    private readonly credits: SparkCreditsService,
   ) {}
 
   async getRules(): Promise<Record<GameKey, GameAccessRule>> {
@@ -114,9 +120,10 @@ export class GameAccessService {
   async getAccessForUser(userId?: string): Promise<GameAccessState[]> {
     const rules = await this.getRules();
     const gated = GAME_KEYS.filter((k) => rules[k].enabled && rules[k].subscribersOnly);
-    const [isSubscribed, plays] = await Promise.all([
+    const [isSubscribed, plays, cover] = await Promise.all([
       userId && gated.length ? this.usageTracking.hasPaidAccess(userId).catch(() => false) : Promise.resolve(false),
       userId && gated.length ? this.playsToday(userId, gated).catch(() => ({})) : Promise.resolve({}),
+      userId && gated.length ? this.credits.canCover(userId, 'game_play').catch(() => null) : Promise.resolve(null),
     ]);
     return GAME_KEYS.map((key) => {
       const rule = rules[key];
@@ -129,20 +136,27 @@ export class GameAccessService {
         return { key, label, ...rule, canPlay: true, locked: false, playsToday: playsTodayCount, freePlaysLeft: null, reason: null };
       }
       const left = Math.max(0, rule.freeDailyPlays - playsTodayCount);
+      // Out of free plays: Spark Credits pay for extra games (1 credit by default).
+      const payWithCredits = left === 0 && Boolean(cover?.covered);
       return {
         key,
         label,
         ...rule,
-        canPlay: left > 0,
+        canPlay: left > 0 || payWithCredits,
         locked: true,
         playsToday: playsTodayCount,
         freePlaysLeft: left,
+        payWithCredits,
+        creditCost: cover?.enabled ? cover.cost : null,
+        creditBalance: cover?.balance ?? 0,
         reason:
           left > 0
             ? `${left} free ${label} game${left === 1 ? '' : 's'} left today. Subscribe for unlimited play.`
-            : rule.freeDailyPlays > 0
-              ? `You've used today's free ${label} games. Subscribe to keep playing.`
-              : `${label} is available on paid plans. Subscribe to play.`,
+            : payWithCredits
+              ? `Free ${label} games used for today. Each extra game uses ${cover!.cost} Spark Credit${cover!.cost === 1 ? '' : 's'} (you have ${cover!.balance}).`
+              : rule.freeDailyPlays > 0
+                ? `You've used today's free ${label} games. Subscribe or top up Spark Credits to keep playing.`
+                : `${label} is available on paid plans. Subscribe or use Spark Credits to play.`,
       };
     });
   }
@@ -161,7 +175,25 @@ export class GameAccessService {
     if (userId && (await this.usageTracking.hasPaidAccess(userId).catch(() => false))) return;
     const state = (await this.getAccessForUser(userId)).find((s) => s.key === key)!;
     if (!state.canPlay || !userId) {
-      throw new ForbiddenException({ code: 'GAME_LOCKED', gameKey: key, message: state.reason || 'Subscribe to play this game.' });
+      throw new ForbiddenException({
+        code: 'GAME_LOCKED',
+        gameKey: key,
+        creditCost: state.creditCost ?? null,
+        creditBalance: state.creditBalance ?? 0,
+        canBuyCredits: state.creditCost != null,
+        message: state.reason || 'Subscribe to play this game.',
+      });
+    }
+    if (state.payWithCredits) {
+      const paid = await this.credits.spend(userId, 'game_play', undefined, `Extra ${GAME_LABELS[key]} game`);
+      if (!paid) {
+        throw new ForbiddenException({
+          code: 'GAME_LOCKED',
+          gameKey: key,
+          canBuyCredits: true,
+          message: `Not enough Spark Credits for another ${GAME_LABELS[key]} game. Top up or subscribe to keep playing.`,
+        });
+      }
     }
     await this.prisma.gamePlayLog.create({ data: { userId, gameKey: key } }).catch((err) => {
       this.logger.warn(`Could not log play: ${(err as Error).message}`);

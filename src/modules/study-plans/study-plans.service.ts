@@ -118,6 +118,26 @@ export class StudyPlansService {
       include: { tasks: true },
     });
 
+    // Keep StudyTask rows (adaptive plan: reschedules, reminders, overview) in step with planJson.
+    const syncIds = { done: [] as string[], undone: [] as string[] };
+    for (const t of updated.tasks) {
+      const planTaskId = (t.linkMeta as { planTaskId?: string } | null)?.planTaskId;
+      if (!planTaskId) continue;
+      const shouldBeDone = completedSet.has(String(planTaskId));
+      if (shouldBeDone && !t.completed) syncIds.done.push(t.id);
+      if (!shouldBeDone && t.completed) syncIds.undone.push(t.id);
+    }
+    if (syncIds.done.length) {
+      await this.prisma.studyTask
+        .updateMany({ where: { id: { in: syncIds.done } }, data: { completed: true, completedAt: new Date() } })
+        .catch(() => undefined);
+    }
+    if (syncIds.undone.length) {
+      await this.prisma.studyTask
+        .updateMany({ where: { id: { in: syncIds.undone } }, data: { completed: false, completedAt: null } })
+        .catch(() => undefined);
+    }
+
     return [this.formatStudyPlan(updated)];
   }
 }

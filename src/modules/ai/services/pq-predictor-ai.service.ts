@@ -6,6 +6,7 @@ import { UsageTrackingService } from '../../usage-tracking/usage-tracking.servic
 import { OpenAiService } from './openai.service.js';
 import { PdfParserService } from './pdf-parser.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import { normalizePqQuestions, PQ_QUESTIONS_KEY } from '../../learning/pq-plan/pq-questions.util.js';
 
 export interface PracticeQuestionPayload {
   metadata: {
@@ -44,6 +45,8 @@ export interface PastQuestionAnalysisChunk {
   year: string;
   topics: Array<{ name: string; probability: number }>;
   analyzed: boolean;
+  /** Individual questions (stored for per-question model answers / self-marking). */
+  questions?: unknown[];
 }
 
 /**
@@ -243,12 +246,16 @@ You are analyzing PART ${i + 1} of ${txtChunks.length} from a past question pape
 2. Identify all topics/concepts covered in the past questions.
 3. For each topic, calculate a probability score (0-100%) indicating how likely it is to appear in future exams.
 4. Only include topics with probability >= 50%.
-5. Provide output strictly in JSON format:
+5. List every individual question in this part (number as printed, full text, options for objective questions, marks if shown, and its topic).
+6. Provide output strictly in JSON format:
 {
   "subject": "Subject/Course name or course code",
   "year": "Exam year",
   "topics": [
     { "name": "Topic name", "probability": 85 }
+  ],
+  "questions": [
+    { "number": "1a", "text": "Full question text", "options": ["A. ...", "B. ..."], "marks": 5, "topic": "Topic name" }
   ],
   "analyzed": true
 }`,
@@ -298,6 +305,27 @@ You are analyzing PART ${i + 1} of ${txtChunks.length} from a past question pape
       });
       createdPqId = savedPq.id;
 
+      // Per-question view (model answers, self-marking): stored once, shared.
+      const extractedQuestions = normalizePqQuestions(
+        partialAnalyses.flatMap((p) => (Array.isArray(p.questions) ? p.questions : [])),
+        mergedTopics[0]?.name || subject,
+      );
+      if (extractedQuestions.length > 0) {
+        await this.prisma.pqModelAnswer
+          .create({
+            data: {
+              pastQuestionId: savedPq.id,
+              questionKey: PQ_QUESTIONS_KEY,
+              answerJson: {
+                questions: extractedQuestions,
+                source: 'PDF',
+                extractedAt: new Date().toISOString(),
+              } as unknown as object,
+            },
+          })
+          .catch(() => undefined);
+      }
+
       if (mergedTopics.length > 0) {
         await this.prisma.pastQuestionTopic.createMany({
           data: mergedTopics.map((topic) => ({
@@ -327,6 +355,9 @@ You are analyzing PART ${i + 1} of ${txtChunks.length} from a past question pape
       this.logger.error('Past question analysis failed, rolling back', error);
       if (createdPqId) {
         await this.prisma.pastQuestionTopic
+          .deleteMany({ where: { pastQuestionId: createdPqId } })
+          .catch(() => undefined);
+        await this.prisma.pqModelAnswer
           .deleteMany({ where: { pastQuestionId: createdPqId } })
           .catch(() => undefined);
         await this.prisma.pastQuestion

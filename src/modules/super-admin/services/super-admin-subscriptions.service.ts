@@ -3,7 +3,13 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import {
+  DEFAULT_CREDIT_COSTS,
+  DEFAULT_CREDIT_PACKS,
+  SparkCreditsService,
+} from '../../credits/spark-credits.service.js';
 import {
   BillingCycle,
   InstitutionCategory,
@@ -28,6 +34,7 @@ export class SuperAdminSubscriptionsService {
     private readonly entitlements: SchoolEntitlementsService,
     private readonly auditLog: AuditLogService,
     private readonly notifications: NotificationsService,
+    @Optional() private readonly credits?: SparkCreditsService,
   ) {}
 
   getModuleCatalog() {
@@ -66,6 +73,66 @@ export class SuperAdminSubscriptionsService {
     };
   }
 
+  /** One school term in days (Nigerian schools run 3 terms a year). */
+  static readonly TERM_DAYS = 122;
+
+  /** Students billed for a school: active student profiles, but never below the plan's minimum. */
+  private async billableStudents(schoolId: string, minBillable: number) {
+    const students = await this.prisma.studentProfile.count({ where: { schoolId } });
+    return { students, billable: Math.max(students, Math.max(0, minBillable || 0)) };
+  }
+
+  /**
+   * Price for a school on a tier. PER_STUDENT_TERM: billable students x price per student x terms.
+   * FLAT: the monthly / yearly price (terms are converted at 4 months each).
+   */
+  async quoteTierForSchool(
+    tierId: string,
+    opts: { schoolId?: string; studentCount?: number; terms?: number; billingCycle?: string },
+  ) {
+    const tier = await this.prisma.schoolSubscriptionTier.findUnique({ where: { id: tierId } });
+    if (!tier) throw new NotFoundException('Subscription plan not found');
+    return this.quote(tier, opts);
+  }
+
+  private async quote(
+    tier: { isDefaultFree: boolean; pricingModel: string; pricePerStudentPerTermNaira: number; minBillableStudents: number; monthlyPriceNaira: number; yearlyPriceNaira: number; name: string },
+    opts: { schoolId?: string; studentCount?: number; terms?: number; billingCycle?: string },
+  ) {
+    const terms = Math.min(6, Math.max(1, Math.round(Number(opts.terms) || 1)));
+    let students = Math.max(0, Math.round(Number(opts.studentCount) || 0));
+    if (!opts.studentCount && opts.schoolId) {
+      students = (await this.billableStudents(opts.schoolId, 0)).students;
+    }
+    const billable = Math.max(students, Math.max(0, tier.minBillableStudents || 0));
+    if (tier.isDefaultFree) {
+      return { pricingModel: tier.pricingModel, students, billableStudents: billable, terms, amountNaira: 0, breakdown: `${tier.name} is free.` };
+    }
+    if (tier.pricingModel === 'PER_STUDENT_TERM') {
+      const amountNaira = billable * tier.pricePerStudentPerTermNaira * terms;
+      return {
+        pricingModel: tier.pricingModel,
+        students,
+        billableStudents: billable,
+        terms,
+        pricePerStudentPerTermNaira: tier.pricePerStudentPerTermNaira,
+        amountNaira,
+        durationDays: SuperAdminSubscriptionsService.TERM_DAYS * terms,
+        breakdown: `${billable} students x N${tier.pricePerStudentPerTermNaira.toLocaleString()} x ${terms} term${terms === 1 ? '' : 's'}${billable > students ? ` (minimum ${tier.minBillableStudents} students billed)` : ''}`,
+      };
+    }
+    const yearly = opts.billingCycle === 'yearly';
+    return {
+      pricingModel: 'FLAT',
+      students,
+      billableStudents: billable,
+      terms,
+      amountNaira: yearly ? tier.yearlyPriceNaira : tier.monthlyPriceNaira,
+      durationDays: yearly ? 365 : 30,
+      breakdown: yearly ? 'Flat yearly price' : 'Flat monthly price',
+    };
+  }
+
   async createTier(
     actorId: string,
     dto: {
@@ -80,6 +147,9 @@ export class SuperAdminSubscriptionsService {
       maxStaffSeats?: number;
       trialDays?: number;
       enabledModules: SchoolModule[];
+      pricingModel?: 'FLAT' | 'PER_STUDENT_TERM';
+      pricePerStudentPerTermNaira?: number;
+      minBillableStudents?: number;
     },
   ) {
     const code = dto.code?.trim().toUpperCase().replace(/\s+/g, '_');
@@ -108,6 +178,9 @@ export class SuperAdminSubscriptionsService {
         maxStaffSeats: Math.max(5, Number(dto.maxStaffSeats) || 50),
         trialDays: Math.max(0, Number(dto.trialDays) || 0),
         enabledModules: dto.enabledModules || [],
+        pricingModel: dto.pricingModel === 'PER_STUDENT_TERM' ? 'PER_STUDENT_TERM' : 'FLAT',
+        pricePerStudentPerTermNaira: Math.max(0, Math.round(Number(dto.pricePerStudentPerTermNaira) || 0)),
+        minBillableStudents: Math.max(0, Math.round(Number(dto.minBillableStudents) || 0)),
         isActive: true,
       },
     });
@@ -142,6 +215,9 @@ export class SuperAdminSubscriptionsService {
       trialDays?: number;
       enabledModules?: SchoolModule[];
       isActive?: boolean;
+      pricingModel?: 'FLAT' | 'PER_STUDENT_TERM';
+      pricePerStudentPerTermNaira?: number;
+      minBillableStudents?: number;
     },
   ) {
     const tier = await this.prisma.schoolSubscriptionTier.findUnique({
@@ -163,6 +239,15 @@ export class SuperAdminSubscriptionsService {
         ...(dto.trialDays !== undefined ? { trialDays: Math.max(0, Number(dto.trialDays)) } : {}),
         ...(dto.enabledModules !== undefined ? { enabledModules: dto.enabledModules } : {}),
         ...(dto.isActive !== undefined ? { isActive: Boolean(dto.isActive) } : {}),
+        ...(dto.pricingModel !== undefined
+          ? { pricingModel: dto.pricingModel === 'PER_STUDENT_TERM' ? 'PER_STUDENT_TERM' : 'FLAT' }
+          : {}),
+        ...(dto.pricePerStudentPerTermNaira !== undefined
+          ? { pricePerStudentPerTermNaira: Math.max(0, Math.round(Number(dto.pricePerStudentPerTermNaira) || 0)) }
+          : {}),
+        ...(dto.minBillableStudents !== undefined
+          ? { minBillableStudents: Math.max(0, Math.round(Number(dto.minBillableStudents) || 0)) }
+          : {}),
       },
     });
 
@@ -254,7 +339,9 @@ export class SuperAdminSubscriptionsService {
       tierId: string;
       schoolIds?: string[];
       institutionCategory?: 'ALL' | 'TERTIARY' | 'NON_TERTIARY';
-      billingCycle?: 'free' | 'monthly' | 'yearly';
+      billingCycle?: 'free' | 'monthly' | 'yearly' | 'termly';
+      /** termly: how many terms this payment covers (1-6). */
+      terms?: number;
       startDate?: string;
       endDate?: string;
       durationDays?: number;
@@ -297,14 +384,21 @@ export class SuperAdminSubscriptionsService {
 
     const startDate = dto.startDate ? new Date(dto.startDate) : new Date();
     const billingCycle =
-      dto.billingCycle || (tier.isDefaultFree ? 'free' : 'monthly');
+      dto.billingCycle ||
+      (tier.isDefaultFree ? 'free' : tier.pricingModel === 'PER_STUDENT_TERM' ? 'termly' : 'monthly');
+    const terms = Math.min(6, Math.max(1, Math.round(Number(dto.terms) || 1)));
 
     let endDate: Date | null = null;
     if (dto.endDate) {
       endDate = new Date(dto.endDate);
     } else if (!tier.isDefaultFree) {
       const days =
-        Number(dto.durationDays) || (billingCycle === 'yearly' ? 365 : 30);
+        Number(dto.durationDays) ||
+        (billingCycle === 'yearly'
+          ? 365
+          : billingCycle === 'termly'
+            ? SuperAdminSubscriptionsService.TERM_DAYS * terms
+            : 30);
       endDate = new Date(startDate.getTime() + days * 86_400_000);
     }
 
@@ -318,6 +412,11 @@ export class SuperAdminSubscriptionsService {
             : tier.monthlyPriceNaira;
 
     for (const school of targetSchools) {
+      // Per-student plans: each school pays for its own student count.
+      const schoolAmount =
+        dto.amountPaidNaira === undefined && tier.pricingModel === 'PER_STUDENT_TERM' && billingCycle === 'termly'
+          ? (await this.quote(tier, { schoolId: school.id, terms })).amountNaira
+          : amountPaidNaira;
       await this.prisma.school.update({
         where: { id: school.id },
         data: {
@@ -339,11 +438,13 @@ export class SuperAdminSubscriptionsService {
           previousTierId: school.tierId,
           newTierId: tier.id,
           action: 'ASSIGNED',
-          amountPaidNaira,
+          amountPaidNaira: schoolAmount,
           startDate,
           endDate,
           performedById: actorId,
-          notes: dto.notes || `Assigned to ${tier.name} (${billingCycle})`,
+          notes:
+            dto.notes ||
+            `Assigned to ${tier.name} (${billingCycle === 'termly' ? `${terms} term${terms === 1 ? '' : 's'}` : billingCycle})`,
         },
       });
 
@@ -453,7 +554,8 @@ export class SuperAdminSubscriptionsService {
     actorId: string,
     dto: {
       durationDays?: number;
-      billingCycle?: 'monthly' | 'yearly';
+      billingCycle?: 'monthly' | 'yearly' | 'termly';
+      terms?: number;
       amountPaidNaira?: number;
       notes?: string;
     },
@@ -464,8 +566,13 @@ export class SuperAdminSubscriptionsService {
     });
     if (!school) throw new NotFoundException('Institution not found');
 
-    const billingCycle = dto.billingCycle || (school.billingCycle === 'yearly' ? 'yearly' : 'monthly');
-    const days = Number(dto.durationDays) || (billingCycle === 'yearly' ? 365 : 30);
+    const billingCycle =
+      dto.billingCycle ||
+      (school.billingCycle === 'yearly' || school.billingCycle === 'termly' ? school.billingCycle : 'monthly');
+    const terms = Math.min(6, Math.max(1, Math.round(Number(dto.terms) || 1)));
+    const days =
+      Number(dto.durationDays) ||
+      (billingCycle === 'yearly' ? 365 : billingCycle === 'termly' ? SuperAdminSubscriptionsService.TERM_DAYS * terms : 30);
 
     const now = new Date();
     const baseTime =
@@ -479,9 +586,11 @@ export class SuperAdminSubscriptionsService {
         ? Number(dto.amountPaidNaira)
         : !school.tier || school.tier.isDefaultFree
           ? 0
-          : billingCycle === 'yearly'
-            ? school.tier.yearlyPriceNaira
-            : school.tier.monthlyPriceNaira;
+          : billingCycle === 'termly'
+            ? (await this.quote(school.tier, { schoolId, terms })).amountNaira
+            : billingCycle === 'yearly'
+              ? school.tier.yearlyPriceNaira
+              : school.tier.monthlyPriceNaira;
 
     const updated = await this.prisma.school.update({
       where: { id: schoolId },
@@ -505,7 +614,11 @@ export class SuperAdminSubscriptionsService {
         startDate: now,
         endDate: newEndDate,
         performedById: actorId,
-        notes: dto.notes || `Renewed for ${days} days (${billingCycle}).`,
+        notes:
+          dto.notes ||
+          (billingCycle === 'termly'
+            ? `Renewed for ${terms} term${terms === 1 ? '' : 's'} (${days} days).`
+            : `Renewed for ${days} days (${billingCycle}).`),
       },
     });
 
@@ -1078,5 +1191,233 @@ export class SuperAdminSubscriptionsService {
         await this.entitlements.getIndependentEntitlementSnapshot(userId),
       message: `Custom free features updated for ${user.fullName || user.email}.`,
     };
+  }
+  /**
+   * The recommended pricing from the StudentSpark subscription guide, applied in one click.
+   * dryRun (default) only lists what would change. Never flips the FREE LAUNCH MODE switches.
+   */
+  async applyRecommendedSetup(actorId: string, opts: { dryRun: boolean }) {
+    await this.ensureDefaultIndependentPlans();
+    const changes: string[] = [];
+
+    // ---------- Independent learners: 3 tiers, fair-use caps (no truly unlimited AI)
+    const independent = [
+      {
+        code: 'free',
+        name: 'Free Starter',
+        description: 'Try every study tool every day. Top up Spark Credits when you need more.',
+        price: 0,
+        yearlyPriceNaira: 0,
+        addModules: ['PQ_PREDICTOR'],
+        limits: { dailyNoteLimit: 1, dailyStudyPlanLimit: 1, dailyQuizLimit: 2, dailyPqLimit: 1, dailyAiTutorLimit: 10 },
+        features: [
+          '1 AI note summary a day',
+          '2 AI quizzes and 1 past-question prediction a day',
+          '1 study plan and 10 AI tutor messages a day',
+          '3 free plays a day on each AI game; Speed Math unlimited',
+          'Chats, communities and free e-library handouts',
+        ],
+      },
+      {
+        code: 'premium',
+        name: 'Premium Scholar',
+        description: 'Everything most students need for daily study.',
+        price: 1000,
+        yearlyPriceNaira: 10000,
+        addModules: [],
+        limits: { dailyNoteLimit: 5, dailyStudyPlanLimit: 3, dailyQuizLimit: 10, dailyPqLimit: 10, dailyAiTutorLimit: 50 },
+        features: [
+          '5 AI note summaries a day (scanned PDFs too)',
+          '10 AI quizzes and 10 past-question predictions a day',
+          '3 study plans and 50 AI tutor messages a day',
+          'Unlimited games and group battles',
+          'Yearly: 2 months free',
+        ],
+      },
+      {
+        code: 'pro',
+        name: 'Pro Scholar',
+        description: 'For heavy users and exam season.',
+        price: 2500,
+        yearlyPriceNaira: 25000,
+        addModules: [],
+        limits: { dailyNoteLimit: 15, dailyStudyPlanLimit: 10, dailyQuizLimit: 30, dailyPqLimit: 30, dailyAiTutorLimit: 150 },
+        features: [
+          '15 AI note summaries a day',
+          '30 AI quizzes and 30 past-question predictions a day',
+          '10 study plans and 150 AI tutor messages a day',
+          'Unlimited games, bigger group battles, olympiads',
+          'Yearly: 2 months free',
+        ],
+      },
+    ];
+    for (const plan of independent) {
+      const current = await this.prisma.subscriptionPlan.findUnique({ where: { code: plan.code } });
+      if (!current) {
+        changes.push(`Independent plan "${plan.code}" not found (skipped).`);
+        continue;
+      }
+      const modules = Array.from(new Set([...(current.enabledModules || []), ...plan.addModules]));
+      changes.push(
+        `Independent "${current.name}" -> "${plan.name}": N${plan.price.toLocaleString()}/month, N${plan.yearlyPriceNaira.toLocaleString()}/year; ` +
+          `notes ${plan.limits.dailyNoteLimit}/day, quizzes ${plan.limits.dailyQuizLimit}/day, study plans ${plan.limits.dailyStudyPlanLimit}/day, ` +
+          `PQ ${plan.limits.dailyPqLimit}/day, AI tutor ${plan.limits.dailyAiTutorLimit}/day`,
+      );
+      if (opts.dryRun) continue;
+      await this.prisma.$transaction(async (tx) => {
+        await tx.subscriptionPlan.update({
+          where: { id: current.id },
+          data: {
+            name: plan.name,
+            description: plan.description,
+            price: plan.price,
+            yearlyPriceNaira: plan.yearlyPriceNaira,
+            enabledModules: modules,
+            ...plan.limits,
+          },
+        });
+        await tx.planFeature.deleteMany({ where: { planId: current.id } });
+        await tx.planFeature.createMany({ data: plan.features.map((feature) => ({ planId: current.id, feature })) });
+      });
+    }
+
+    // ---------- Schools: free starter + per-student-per-term tiers
+    const starter: SchoolModule[] = ['CLASS_NOTES', 'ATTENDANCE', 'STUDY_COMMUNITIES', 'GAMES_ARCADE'];
+    const standard: SchoolModule[] = [
+      ...starter,
+      'CBT_ASSESSMENTS',
+      'AUTO_GRADING_REPORT_CARDS',
+      'PARENT_TERMINAL_REPORTS',
+      'FEE_COLLECTION',
+      'ELIBRARY_MARKETPLACE',
+    ];
+    const premium: SchoolModule[] = [
+      ...standard,
+      'AI_STUDY_TOOLS',
+      'INTER_SCHOOL_OLYMPIADS',
+      'PROMOTIONS_ENGINE',
+      'INSTITUTION_VACANCIES',
+    ];
+    const university: SchoolModule[] = [...premium, 'SUG_GOVERNANCE', 'COURSE_REP_PORTAL', 'LECTURER_ROYALTIES'];
+    const tiers = [
+      {
+        code: 'STARTER_FREE',
+        name: 'Starter (Free)',
+        description: 'Get started free: notes, attendance, chats and games for up to 100 students.',
+        institutionCategory: InstitutionCategory.ALL,
+        isDefaultFree: true,
+        pricingModel: 'FLAT',
+        pricePerStudentPerTermNaira: 0,
+        minBillableStudents: 0,
+        maxStudentSeats: 100,
+        maxStaffSeats: 15,
+        trialDays: 0,
+        enabledModules: starter,
+      },
+      {
+        code: 'STANDARD_TERM',
+        name: 'Standard',
+        description: 'Run the school: CBT, report cards, parent reports, fee collection and e-library.',
+        institutionCategory: InstitutionCategory.ALL,
+        isDefaultFree: false,
+        pricingModel: 'PER_STUDENT_TERM',
+        pricePerStudentPerTermNaira: 500,
+        minBillableStudents: 50,
+        maxStudentSeats: 3000,
+        maxStaffSeats: 300,
+        trialDays: 30,
+        enabledModules: standard,
+      },
+      {
+        code: 'PREMIUM_TERM',
+        name: 'Premium',
+        description: 'Standard + AI study tools for every student, olympiads, promotions and vacancies.',
+        institutionCategory: InstitutionCategory.ALL,
+        isDefaultFree: false,
+        pricingModel: 'PER_STUDENT_TERM',
+        pricePerStudentPerTermNaira: 1000,
+        minBillableStudents: 50,
+        maxStudentSeats: 3000,
+        maxStaffSeats: 300,
+        trialDays: 30,
+        enabledModules: premium,
+      },
+      {
+        code: 'UNIVERSITY_TERM',
+        name: 'University Complete',
+        description: 'Premium + SUG governance, course reps and lecturer royalties for tertiary institutions.',
+        institutionCategory: InstitutionCategory.TERTIARY,
+        isDefaultFree: false,
+        pricingModel: 'PER_STUDENT_TERM',
+        pricePerStudentPerTermNaira: 800,
+        minBillableStudents: 300,
+        maxStudentSeats: 50000,
+        maxStaffSeats: 3000,
+        trialDays: 30,
+        enabledModules: university,
+      },
+    ];
+    for (const t of tiers) {
+      const existing = await this.prisma.schoolSubscriptionTier.findUnique({ where: { code: t.code } });
+      const priceText = t.isDefaultFree ? 'free' : `N${t.pricePerStudentPerTermNaira.toLocaleString()} per student per term (min ${t.minBillableStudents} students)`;
+      changes.push(`${existing ? 'Update' : 'Create'} school plan "${t.name}": ${priceText}; ${t.enabledModules.length} modules; ${t.trialDays ? `${t.trialDays}-day trial` : 'no trial'}`);
+      if (opts.dryRun) continue;
+      const data = { ...t, monthlyPriceNaira: 0, yearlyPriceNaira: 0, isActive: true };
+      if (existing) {
+        const { code: _code, ...rest } = data;
+        await this.prisma.schoolSubscriptionTier.update({ where: { id: existing.id }, data: rest });
+        await this.prisma.school.updateMany({
+          where: { tierId: existing.id },
+          data: { enabledModules: t.enabledModules, maxSeats: t.maxStudentSeats },
+        });
+      } else {
+        await this.prisma.schoolSubscriptionTier.create({ data });
+      }
+    }
+
+    // ---------- Games: AI games get 3 free plays a day (then credits or a plan); cheap ones stay open
+    const gameRules = {
+      QUIZ: { enabled: true, subscribersOnly: true, freeDailyPlays: 3 },
+      MEMORY_MATCH: { enabled: true, subscribersOnly: true, freeDailyPlays: 3 },
+      CONCEPT_SCRAMBLE: { enabled: true, subscribersOnly: true, freeDailyPlays: 3 },
+      ORDER_IT: { enabled: true, subscribersOnly: true, freeDailyPlays: 3 },
+      TRUE_FALSE: { enabled: true, subscribersOnly: true, freeDailyPlays: 3 },
+      SPEED_MATH: { enabled: true, subscribersOnly: false, freeDailyPlays: 0 },
+      BATTLE_1V1: { enabled: true, subscribersOnly: false, freeDailyPlays: 0 },
+      GROUP_BATTLE: { enabled: true, subscribersOnly: false, freeDailyPlays: 0 },
+    };
+    changes.push('Games: Quiz, Memory Match, Concept Scramble, Order It, True/False = 3 free plays a day, then Spark Credits or a plan. Speed Math, 1v1 and group battles stay open.');
+    changes.push('Spark Credits: on. Packs N300 = 20, N700 = 50, N1,500 = 120. Costs: note 3, study plan 2, past-question upload 2, quiz 1, PQ 1, extra game 1, hint 1.');
+    changes.push('Not changed: the FREE LAUNCH MODE switches. Flip them yourself when you are ready to charge.');
+
+    if (!opts.dryRun) {
+      await this.prisma.platformConfig.upsert({
+        where: { key: 'GLOBAL' },
+        update: {
+          gameAccessJson: gameRules as any,
+          creditsEnabled: true,
+          creditPacksJson: DEFAULT_CREDIT_PACKS as any,
+          creditCostsJson: DEFAULT_CREDIT_COSTS as any,
+        },
+        create: {
+          key: 'GLOBAL',
+          gameAccessJson: gameRules as any,
+          creditsEnabled: true,
+          creditPacksJson: DEFAULT_CREDIT_PACKS as any,
+          creditCostsJson: DEFAULT_CREDIT_COSTS as any,
+        },
+      });
+      this.credits?.invalidate();
+      this.entitlements.invalidateAll();
+      void this.auditLog.record({
+        userId: actorId,
+        actorRole: 'SUPER_ADMIN',
+        action: 'SUPERADMIN_APPLY_RECOMMENDED_PRICING',
+        entityType: 'PlatformConfig',
+        entityId: 'GLOBAL',
+        metadata: { changes },
+      });
+    }
+    return { success: true, dryRun: opts.dryRun, changes };
   }
 }

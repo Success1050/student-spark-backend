@@ -6,6 +6,8 @@ import { AppService } from './app.service.js';
 import { envConfig } from './config/index.js';
 import { PrismaModule } from './database/prisma.module.js';
 import { AuthSessionsModule } from './modules/auth/auth-sessions.service.js';
+import { SparkCreditsModule } from './modules/credits/credits.module.js';
+import { LearningModule } from './modules/learning/learning.module.js';
 import { EntitlementsModule } from './modules/entitlements/entitlements.module.js';
 import { StorageModule } from './modules/storage/storage.module.js';
 import { UsageTrackingModule } from './modules/usage-tracking/usage-tracking.module.js';
@@ -49,6 +51,8 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     // Core Global Infrastructure
     PrismaModule,
     AuthSessionsModule,
+    SparkCreditsModule,
+    LearningModule,
     EntitlementsModule,
     StorageModule,
     UsageTrackingModule,

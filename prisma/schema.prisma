@@ -245,6 +245,12 @@ model PlatformConfig {
   // Live group battles (super admin controlled)
   /// Per-game access rules (super admin): { [gameKey]: { enabled, subscribersOnly, freeDailyPlays } }. Missing = open.
   gameAccessJson                      Json?
+  /// Spark Credits (super admin): packs [{id,credits,priceNaira,label,badge}] and costs {action: credits}.
+  creditsEnabled                      Boolean  @default(true)
+  /// Premium study features (personal plan / credits only): { [feature]: { freeDaily, premiumDaily, proDaily } }
+  premiumStudyJson                    Json?
+  creditPacksJson                     Json?
+  creditCostsJson                     Json?
   groupBattleEnabled                  Boolean  @default(true)
   /// Off (launch): everyone uses the standard limits. On: free-plan students use the free limits.
   groupBattleTieToSubscription        Boolean  @default(false)
@@ -311,6 +317,11 @@ model SchoolSubscriptionTier {
   maxStudentSeats        Int                         @default(200)
   maxStaffSeats          Int                         @default(50)
   trialDays              Int                         @default(0)
+  /// FLAT = monthly/yearly prices. PER_STUDENT_TERM = students x price per student x terms.
+  pricingModel                 String                @default("FLAT")
+  pricePerStudentPerTermNaira  Int                   @default(0)
+  /// Smallest number of students billed (so tiny schools still cover costs).
+  minBillableStudents          Int                   @default(0)
   enabledModules         SchoolModule[]
   isActive               Boolean                     @default(true)
   schools                School[]
@@ -675,6 +686,21 @@ model User {
   motivation                  String?
   xpPoints                    Int                  @default(0)
   gameHintCredits             Int                  @default(0)
+  /// Spark Credits wallet (top-ups). Spent automatically when a daily limit is reached (if autoUseCredits).
+  sparkCredits                Int                  @default(0)
+  autoUseCredits              Boolean              @default(true)
+  creditTransactions          CreditTransaction[]
+  examTracks                  ExamTrackEnrollment[]
+  topicMastery                TopicMastery[]
+  reviewItems                 ReviewItem[]
+  drillSessions               DrillSession[]
+  weeklyStudyReports          WeeklyStudyReport[]
+  /// Daily Spark Drill streak (Lagos calendar days).
+  drillStreak                 Int                  @default(0)
+  longestDrillStreak          Int                  @default(0)
+  lastDrillDate               String?
+  /// Parent / guardian email for the weekly study report (optional, set by the student).
+  reportParentEmail           String?
   referralCode                String               @unique
   referredById                String?
   referredBy                  User?                @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
@@ -948,6 +974,183 @@ model AuthSession {
   @@map("auth_sessions")
 }
 
+/// Spark Credits ledger: every top-up, spend, refund and grant (delta is + or -).
+model CreditTransaction {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  delta        Int
+  balanceAfter Int
+  /// PURCHASE | SPEND | REFUND | GRANT | MIGRATION
+  kind         String
+  /// What credits were spent on (note_upload, quiz_generate, game_play, game_hint, ...)
+  action       String?
+  /// Paystack reference for purchases (unique: a payment can only be credited once)
+  reference    String?  @unique
+  packId       String?
+  amountKobo   Int?
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([kind, createdAt])
+  @@map("credit_transactions")
+}
+
+// ============================================================================
+// PREMIUM STUDY: exam tracks, mastery & readiness, spaced-repetition drills,
+// model answers, weekly reports. Personal plan or Spark Credits (never school plans).
+// ============================================================================
+
+/// A student preparing for an exam (JAMB, WAEC, NECO, POST_UTME, UNIVERSITY, CUSTOM).
+model ExamTrackEnrollment {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  examCode          String
+  subjects          String[]  @default([])
+  targetDate        DateTime?
+  targetScore       Int?
+  /// e.g. the university / course they are aiming for
+  targetInstitution String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([userId, examCode])
+  @@map("exam_track_enrollments")
+}
+
+/// Syllabus topics per exam + subject (seeded; shared by everyone).
+model SyllabusTopic {
+  id          String   @id @default(uuid())
+  examCode    String
+  subject     String
+  topic       String
+  orderIndex  Int      @default(0)
+  /// Relative importance in the exam (used by the readiness score)
+  weight      Int      @default(1)
+  createdAt   DateTime @default(now())
+
+  @@unique([examCode, subject, topic])
+  @@index([examCode, subject])
+  @@map("syllabus_topics")
+}
+
+/// AI content generated ONCE per topic and shared by every student (keeps AI cost tiny).
+model TopicContent {
+  id          String   @id @default(uuid())
+  examCode    String
+  subject     String
+  topic       String
+  /// LESSON | QUESTIONS | FLASHCARDS
+  kind        String
+  difficulty  String   @default("MEDIUM")
+  contentJson Json
+  createdAt   DateTime @default(now())
+
+  @@index([examCode, subject, topic, kind, difficulty])
+  @@map("topic_contents")
+}
+
+/// How well a student knows a topic (0-100), from quizzes, drills, exam practice, past questions.
+model TopicMastery {
+  id              String   @id @default(uuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "JAMB:Biology", "COURSE:BIO101", "SUBJECT:Chemistry"
+  subjectKey      String
+  subject         String
+  topic           String
+  attempts        Int      @default(0)
+  correct         Int      @default(0)
+  score           Float    @default(0)
+  lastPracticedAt DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, subjectKey, topic])
+  @@index([userId, subjectKey])
+  @@map("topic_mastery")
+}
+
+/// Spaced-repetition question (SM-2). Daily Spark Drills pull the ones that are due.
+model ReviewItem {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// NOTE_QUIZ | EXAM_TRACK | PAST_QUESTION | FLASHCARD | DRILL
+  sourceType   String
+  sourceId     String?
+  subjectKey   String
+  subject      String
+  topic        String
+  /// Hash of the prompt so the same question is only stored once per student
+  fingerprint  String
+  /// { type: 'MCQ'|'TRUE_FALSE'|'FLASHCARD'|'FILL', prompt, options?, answerIndex?, answer?, explanation? }
+  question     Json
+  ease         Float    @default(2.5)
+  intervalDays Int      @default(0)
+  repetitions  Int      @default(0)
+  lapses       Int      @default(0)
+  dueAt        DateTime @default(now())
+  lastResult   Boolean?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([userId, fingerprint])
+  @@index([userId, dueAt])
+  @@index([userId, subjectKey, topic])
+  @@map("review_items")
+}
+
+/// One drill (daily 5-minute Spark Drill or a "Fix it" topic drill).
+model DrillSession {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Lagos calendar day, YYYY-MM-DD
+  date        String
+  /// DAILY | FIX_TOPIC
+  kind        String    @default("DAILY")
+  subjectKey  String?
+  topic       String?
+  itemIds     String[]  @default([])
+  answered    Int       @default(0)
+  correct     Int       @default(0)
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId, date])
+  @@map("drill_sessions")
+}
+
+/// Step-by-step model answers for a past question, generated once and shared.
+model PqModelAnswer {
+  id             String   @id @default(uuid())
+  pastQuestionId String
+  questionKey    String
+  answerJson     Json
+  createdAt      DateTime @default(now())
+
+  @@unique([pastQuestionId, questionKey])
+  @@map("pq_model_answers")
+}
+
+/// Weekly study report snapshot (shown in the app, optionally emailed to a parent).
+model WeeklyStudyReport {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Monday of the week, YYYY-MM-DD (Lagos)
+  weekStart String
+  statsJson Json
+  sentAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@unique([userId, weekStart])
+  @@map("weekly_study_reports")
+}
+
 model DevicePushToken {
   id            String   @id @default(uuid())
   userId        String
@@ -972,6 +1175,8 @@ model UsageTracking {
   actionType String
   actionDate String
   count      Int      @default(1)
+  /// Spark Credits paid for this use (beyond the daily limit). Refunded if the action is rolled back.
+  creditsSpent Int    @default(0)
   createdAt  DateTime @default(now())
 
   @@index([userId, actionType, actionDate])
@@ -1010,6 +1215,8 @@ model Note {
   usageRecordId        String?
   processingStartedAt  DateTime?
   processingFinishedAt DateTime?
+  /// Premium study pack: { formats: {quick, detailed, simple}, flashcards: [{front, back}], formulaSheet, keyTerms }
+  studyPackJson        Json?
   sourceChunks         NoteSourceChunk[]
   quizzes              Quiz[]
   practiceQuestionSets PracticeQuestionSet[]
@@ -1071,6 +1278,14 @@ model Quiz {
   correctCount       Int             @default(0)
   completed          Boolean         @default(false)
   timeLimit          Int             @default(600)
+  /// PRACTICE | TIMED_EXAM | RETRY_MISTAKES | EXAM_TRACK
+  mode               String          @default("PRACTICE")
+  /// Retry quizzes point at the quiz whose mistakes they repeat.
+  sourceQuizId       String?
+  timeSpentSeconds   Int?
+  /// Mastery bucket, e.g. "JAMB:Biology" or "COURSE:BIO101".
+  subjectKey         String?
+  completedAt        DateTime?
   isClassCbt         Boolean         @default(false)
   dueDate            DateTime?
   cbtSubmissions     CbtSubmission[]
@@ -1194,10 +1409,20 @@ model StudyTask {
   completed       Boolean    @default(false)
   completedAt     DateTime?
   isManualSession Boolean    @default(false)
+  /// What to open for this task: NOTE | QUIZ | DRILL | EXAM_TOPIC | PAST_QUESTION
+  linkType        String?
+  linkId          String?
+  /// e.g. { examCode, subject, topic } for EXAM_TOPIC links
+  linkMeta        Json?
+  /// Adaptive plans move missed tasks forward.
+  rescheduledFrom DateTime?
+  rescheduleCount Int        @default(0)
+  reminderSentAt  DateTime?
   createdAt       DateTime   @default(now())
   updatedAt       DateTime   @updatedAt
 
   @@index([userId, date])
+  @@index([completed, startTime])
   @@map("study_tasks")
 }
 

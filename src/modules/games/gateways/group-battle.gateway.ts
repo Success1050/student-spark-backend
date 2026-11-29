@@ -9,6 +9,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { jwtVerify } from 'jose';
+import { GROUP_LIMITS, clampToRange } from '../game-limits.js';
 import { AuthSessionsService } from '../../auth/auth-sessions.service.js';
 import { Server, Socket } from 'socket.io';
 import { getJwtSecretKey } from '../../../common/utils/user-extractor.util.js';
@@ -31,10 +32,6 @@ const COUNTDOWN_SECONDS = 3;
 const REVEAL_MS = 4500;
 const LOBBY_IDLE_MS = 30 * 60 * 1000;
 const RECONNECT_GRACE_MS = 45 * 1000;
-const QUESTION_COUNTS = [5, 10, 15];
-const WORD_COUNTS = [5, 8, 10];
-const SECONDS_OPTIONS = [10, 15, 20, 30];
-const WORD_SECONDS_OPTIONS = [30, 45, 60];
 /** Word rounds reveal the extra hints to everyone at these fractions of the round. */
 const HINT_SCHEDULE = [0.35, 0.6, 0.8];
 const MAX_WORD_GUESSES = 6;
@@ -49,10 +46,6 @@ const GAME_ACCESS_KEY: Record<GameType, GameKey> = {
   TRUE_FALSE: 'TRUE_FALSE',
   ORDER_IT: 'ORDER_IT',
 };
-const ORDER_COUNTS = [3, 5, 8];
-const ORDER_SECONDS_OPTIONS = [30, 45, 60, 90];
-const TF_COUNTS = [10, 15, 20];
-const TF_SECONDS_OPTIONS = [5, 8, 10];
 
 /** Order It round with opaque item ids (so ids never reveal the right order). */
 interface OrderRoundState {
@@ -124,6 +117,8 @@ interface GroupRoom {
   questionEndsAt: number;
   players: Map<string, GroupPlayer>;
   banned: Set<string>;
+  /** Players over their daily limit who pay Spark Credits when the game starts (userId -> credits). */
+  joinCredits: Map<string, number>;
   sessionId: string | null;
   timer?: NodeJS.Timeout;
   createdAt: number;
@@ -273,7 +268,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     if (!userId) return this.fail(client, 'AUTH', 'Please sign in again.');
 
     const hostPlays = payload?.hostPlays !== false;
-    let access: { maxPlayers: number; minPlayers: number; isSubscribed: boolean };
+    let access: { maxPlayers: number; minPlayers: number; isSubscribed: boolean; creditCost: number };
     try {
       access = await this.groupBattle.assertCanHost(userId, hostPlays);
     } catch (err) {
@@ -303,21 +298,13 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       .map((t) => String(t).toUpperCase())
       .filter((t) => (SPEED_MATH_TOPICS as readonly string[]).includes(t));
     const isWord = gameType === 'SCRAMBLE';
-    const counts =
-      gameType === 'SCRAMBLE' ? WORD_COUNTS : gameType === 'ORDER_IT' ? ORDER_COUNTS : gameType === 'TRUE_FALSE' ? TF_COUNTS : QUESTION_COUNTS;
-    const secondsChoices =
-      gameType === 'SCRAMBLE'
-        ? WORD_SECONDS_OPTIONS
-        : gameType === 'ORDER_IT'
-          ? ORDER_SECONDS_OPTIONS
-          : gameType === 'TRUE_FALSE'
-            ? TF_SECONDS_OPTIONS
-            : SECONDS_OPTIONS;
-    const defaultSeconds = { SCRAMBLE: 45, ORDER_IT: 45, TRUE_FALSE: 8, QUIZ: 15, SPEED_MATH: 15 }[gameType];
-    const questionCount = counts.includes(Number(payload?.questionCount)) ? Number(payload.questionCount) : counts[1];
-    const secondsPerQuestion = secondsChoices.includes(Number(payload?.secondsPerQuestion))
-      ? Number(payload.secondsPerQuestion)
-      : defaultSeconds;
+    // Hosts may pick preset or custom values; everything is clamped to the shared limits
+    // (max 60s per question, capped counts so one game never asks the AI for a huge batch).
+    const limits = GROUP_LIMITS[gameType as keyof typeof GROUP_LIMITS] || GROUP_LIMITS.QUIZ;
+    const defaultCount = { SCRAMBLE: 8, ORDER_IT: 5, TRUE_FALSE: 15, QUIZ: 10, SPEED_MATH: 10 }[gameType] ?? 10;
+    const defaultSeconds = { SCRAMBLE: 45, ORDER_IT: 45, TRUE_FALSE: 8, QUIZ: 15, SPEED_MATH: 15 }[gameType] ?? 15;
+    const questionCount = clampToRange(payload?.questionCount, limits.count, defaultCount);
+    const secondsPerQuestion = clampToRange(payload?.secondsPerQuestion, limits.seconds, defaultSeconds);
     // Only notes the host may use (their own, or class notes from their school).
     const noteId = gameType === 'SPEED_MATH' ? undefined : await this.gamesService.resolveUsableNoteId(userId, payload?.noteId);
 
@@ -371,6 +358,7 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       questionEndsAt: 0,
       players: new Map(),
       banned: new Set(),
+      joinCredits: new Map(),
       sessionId: null,
       createdAt: now,
       lastActivityAt: now,
@@ -514,8 +502,9 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       );
     }
 
+    let joinCost = 0;
     try {
-      await this.groupBattle.assertCanJoin(userId);
+      joinCost = (await this.groupBattle.assertCanJoin(userId)).creditCost;
     } catch (err) {
       if (err instanceof GroupBattleDeniedError) return this.fail(client, err.code, err.message);
       return this.fail(client, 'SERVER', 'Could not check your plan. Please try again.');
@@ -527,6 +516,15 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
 
     this.leaveCurrentRoom(userId);
     this.addPlayer(room, client, userId, profile.fullName || 'Scholar', profile.avatarUrl || undefined);
+    if (joinCost > 0) {
+      room.joinCredits.set(userId, joinCost);
+      client.emit('group:credit_notice', {
+        credits: joinCost,
+        message: `You've used today's free group battles, so this one uses ${joinCost} Spark Credit${joinCost === 1 ? '' : 's'} when the game starts.`,
+      });
+    } else {
+      room.joinCredits.delete(userId);
+    }
     this.broadcastLobby(room);
   }
 
@@ -571,12 +569,50 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
     }
 
     // Re-check the plan at start (free allowance is only used when a game actually starts).
+    let hostCost = 0;
     try {
       const access = await this.groupBattle.assertCanHost(userId, room.hostPlays);
       room.hostWasSubscribed = access.isSubscribed;
+      hostCost = access.creditCost;
     } catch (err) {
       if (err instanceof GroupBattleDeniedError) return this.fail(client, err.code, err.message);
       return this.fail(client, 'SERVER', 'Could not check your plan. Please try again.');
+    }
+    if (room.status !== 'LOBBY') return;
+
+    // Over-the-limit host / players pay Spark Credits now that the game is really starting.
+    if (hostCost > 0) {
+      const paid = await this.groupBattle.chargeCredits(userId, hostCost, 'group_host', `Hosted group battle ${room.pin}`);
+      if (!paid) {
+        return this.fail(client, 'DAILY_LIMIT', "You don't have enough Spark Credits to start this battle. Top up or subscribe, then try again.");
+      }
+    }
+    const charged: Array<[string, number]> = [];
+    for (const [playerId, cost] of [...room.joinCredits.entries()]) {
+      const player = room.players.get(playerId);
+      if (!player || player.spectator || playerId === room.hostUserId) continue;
+      const paid = await this.groupBattle.chargeCredits(playerId, cost, 'group_join', `Group battle ${room.pin}`);
+      if (paid) charged.push([playerId, cost]);
+      if (!paid) {
+        if (player.socketId) {
+          this.server.to(player.socketId).emit('group:kicked', {
+            message: "You don't have enough Spark Credits for this battle (today's free games are used up). Top up to join the next one!",
+          });
+          this.server.in(player.socketId).socketsLeave(this.channel(room));
+        }
+        this.removePlayer(room, playerId);
+      }
+    }
+    room.joinCredits.clear();
+    if (this.connectedCount(room) < room.minPlayers) {
+      // Someone couldn't pay and the room is now too small: give the host's credits back.
+      if (hostCost > 0) await this.groupBattle.refundCredits(userId, hostCost, 'group_host');
+      for (const [playerId, cost] of charged) {
+        await this.groupBattle.refundCredits(playerId, cost, 'group_join');
+        room.joinCredits.set(playerId, cost); // still owed if the game starts later
+      }
+      this.broadcastLobby(room);
+      return this.fail(client, 'NOT_ENOUGH_PLAYERS', `A player couldn't pay for this battle, so you need at least ${room.minPlayers} players to start.`);
     }
     if (room.status !== 'LOBBY') return;
 

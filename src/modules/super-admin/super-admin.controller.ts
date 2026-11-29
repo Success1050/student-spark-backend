@@ -380,9 +380,35 @@ export class SuperAdminController {
       maxStaffSeats?: number;
       trialDays?: number;
       enabledModules: SchoolModule[];
+      pricingModel?: 'FLAT' | 'PER_STUDENT_TERM';
+      pricePerStudentPerTermNaira?: number;
+      minBillableStudents?: number;
     },
   ) {
     return this.subscriptions.createTier(actorId, dto);
+  }
+
+  /** Price preview: e.g. ?schoolId=...&terms=1 or ?studentCount=300&terms=3. */
+  @Get('subscriptions/tiers/:id/quote')
+  quoteTier(
+    @Param('id') id: string,
+    @Query('schoolId') schoolId?: string,
+    @Query('studentCount') studentCount?: string,
+    @Query('terms') terms?: string,
+    @Query('billingCycle') billingCycle?: string,
+  ) {
+    return this.subscriptions.quoteTierForSchool(id, {
+      schoolId: schoolId || undefined,
+      studentCount: studentCount ? Number(studentCount) : undefined,
+      terms: terms ? Number(terms) : undefined,
+      billingCycle,
+    });
+  }
+
+  /** Preview (dryRun) or apply the recommended pricing setup from the subscription guide. */
+  @Post('subscriptions/recommended-setup')
+  applyRecommendedSetup(@UserId() actorId: string, @Body() dto: { dryRun?: boolean }) {
+    return this.subscriptions.applyRecommendedSetup(actorId, { dryRun: dto?.dryRun !== false });
   }
 
   @Patch('subscriptions/tiers/:id')
@@ -416,7 +442,8 @@ export class SuperAdminController {
       tierId: string;
       schoolIds?: string[];
       institutionCategory?: 'ALL' | 'TERTIARY' | 'NON_TERTIARY';
-      billingCycle?: 'free' | 'monthly' | 'yearly';
+      billingCycle?: 'free' | 'monthly' | 'yearly' | 'termly';
+      terms?: number;
       startDate?: string;
       endDate?: string;
       durationDays?: number;
@@ -448,7 +475,8 @@ export class SuperAdminController {
     @Body()
     dto: {
       durationDays?: number;
-      billingCycle?: 'monthly' | 'yearly';
+      billingCycle?: 'monthly' | 'yearly' | 'termly';
+      terms?: number;
       amountPaidNaira?: number;
       notes?: string;
     },

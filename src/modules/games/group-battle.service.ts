@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { UsageTrackingService } from '../usage-tracking/usage-tracking.service.js';
+import { SparkCreditsService } from '../credits/spark-credits.service.js';
 
 /** One set of limits. Daily limits: 0 = unlimited. */
 export interface GroupBattleTierLimits {
@@ -44,6 +45,15 @@ export interface GroupBattlePolicy {
   joinReason: string | null;
   /** True when subscribing would lift the block (show "See plans"). */
   upgradeHelps: boolean;
+  /** Over the limit, but Spark Credits will pay (charged only when the game starts). */
+  hostWithCredits: boolean;
+  joinWithCredits: boolean;
+  /** Credits charged to host (includes playing along if the play limit is also used up). */
+  hostCreditCost: number | null;
+  joinCreditCost: number | null;
+  creditBalance: number;
+  /** Credits are switched on platform-wide (show "Get Spark Credits"). */
+  creditsAvailable: boolean;
 
   // Back-compat for app builds that read the first version of this payload.
   requiresSubscription: boolean;
@@ -103,6 +113,7 @@ export class GroupBattleService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly usageTracking: UsageTrackingService,
+    private readonly credits: SparkCreditsService,
   ) {}
 
   async getConfig(): Promise<GroupBattlePolicyConfig> {
@@ -161,9 +172,10 @@ export class GroupBattleService {
 
   async getPolicy(userId: string): Promise<GroupBattlePolicy> {
     const cfg = await this.getConfig();
-    const [isSubscribed, usage] = await Promise.all([
+    const [isSubscribed, usage, credit] = await Promise.all([
       this.usageTracking.hasPaidAccess(userId).catch(() => false),
       this.usageToday(userId).catch(() => ({ hostedToday: 0, playedToday: 0 })),
+      this.creditState(userId),
     ]);
     const tier: 'STANDARD' | 'FREE' = cfg.tieToSubscription && !isSubscribed ? 'FREE' : 'STANDARD';
     const limits = tier === 'FREE' ? cfg.free : cfg.standard;
@@ -197,7 +209,30 @@ export class GroupBattleService {
       canJoin = false;
       joinReason = `You've played ${plural(limits.dailyPlays, 'group battle')} today, which is the daily limit. Come back tomorrow!${subscribeTail}`;
     }
+    // Blocked by a daily limit or the free plan (not switched off): Spark Credits can pay instead.
+    const creditsOn = credit.enabled && credit.autoUse;
+    const joinWithCredits = cfg.enabled && !canJoin && creditsOn && credit.balance >= credit.join;
+    if (joinWithCredits) {
+      canJoin = true;
+      joinReason = `You've used today's free group battles. Joining another uses ${plural(credit.join, 'Spark Credit')} when the game starts (you have ${credit.balance}).`;
+    }
+    // Hosting also uses a play when the host plays along and today's plays are used up.
+    const hostCost = credit.host + (playsLeftToday === 0 ? credit.join : 0);
+    const hostWithCredits = cfg.enabled && !canHost && creditsOn && credit.balance >= hostCost;
+    if (hostWithCredits) {
+      canHost = true;
+      reason = `You've used today's free hosting. Hosting another uses ${plural(hostCost, 'Spark Credit')} when the game starts (you have ${credit.balance}).`;
+    }
+    const creditFields = {
+      hostWithCredits,
+      joinWithCredits,
+      hostCreditCost: credit.enabled ? hostCost : null,
+      joinCreditCost: credit.enabled ? credit.join : null,
+      creditBalance: credit.balance,
+      creditsAvailable: credit.enabled,
+    };
     return {
+      ...creditFields,
       enabled: cfg.enabled,
       tieToSubscription: cfg.tieToSubscription,
       isSubscribed,
@@ -224,6 +259,34 @@ export class GroupBattleService {
     };
   }
 
+  private async creditState(userId: string) {
+    const [host, join] = await Promise.all([
+      this.credits.canCover(userId, 'group_host').catch(() => null),
+      this.credits.costOf('group_join').catch(() => 1),
+    ]);
+    return {
+      enabled: Boolean(host?.enabled),
+      autoUse: host?.autoUse ?? true,
+      balance: host?.balance ?? 0,
+      host: host?.cost ?? 3,
+      join,
+    };
+  }
+
+  /**
+   * Charges Spark Credits for a host / player who is over the limit. Returns false if the
+   * balance is no longer enough. Called when the game actually starts.
+   */
+  async chargeCredits(userId: string, cost: number, action: 'group_host' | 'group_join', note: string) {
+    if (!(cost > 0)) return true;
+    const paid = await this.credits.spend(userId, action, cost, note).catch(() => null);
+    return Boolean(paid);
+  }
+
+  async refundCredits(userId: string, cost: number, action: 'group_host' | 'group_join') {
+    if (cost > 0) await this.credits.refund(userId, cost, action, 'Refund: the group battle did not start').catch(() => undefined);
+  }
+
   private denyCode(policy: GroupBattlePolicy, kind: 'host' | 'play'): GroupBattleDenyCode {
     if (!policy.enabled) return 'DISABLED';
     if (kind === 'host' && !policy.limits.canHost) return 'SUBSCRIPTION_REQUIRED';
@@ -238,25 +301,38 @@ export class GroupBattleService {
   async assertCanHost(
     userId: string,
     playing = true,
-  ): Promise<{ maxPlayers: number; minPlayers: number; isSubscribed: boolean }> {
+  ): Promise<{ maxPlayers: number; minPlayers: number; isSubscribed: boolean; creditCost: number }> {
     const policy = await this.getPolicy(userId);
-    if (!policy.enabled || !policy.limits.canHost || policy.hostsLeftToday === 0) {
-      throw new GroupBattleDeniedError(this.denyCode(policy, 'host'), policy.reason || 'You cannot host right now.');
+    const overHostLimit = !policy.limits.canHost || policy.hostsLeftToday === 0;
+    const overPlayLimit = playing && (!policy.limits.canJoin || policy.playsLeftToday === 0);
+    let creditCost = 0;
+    if (policy.enabled && (overHostLimit || overPlayLimit)) {
+      // Spark Credits can cover the host fee and/or the play.
+      const credit = await this.creditState(userId);
+      creditCost = (overHostLimit ? credit.host : 0) + (overPlayLimit ? credit.join : 0);
+      const canPay = credit.enabled && credit.autoUse && credit.balance >= creditCost;
+      if (!canPay) {
+        if (overHostLimit) {
+          throw new GroupBattleDeniedError(this.denyCode(policy, 'host'), policy.reason || 'You cannot host right now.');
+        }
+        throw new GroupBattleDeniedError(
+          'DAILY_PLAY_LIMIT',
+          `${policy.joinReason || 'You have reached today’s play limit.'} You can still run a game with "Just host".`,
+        );
+      }
+    } else if (!policy.enabled) {
+      throw new GroupBattleDeniedError('DISABLED', policy.reason || 'Group battles are switched off right now.');
     }
-    if (playing && policy.playsLeftToday === 0) {
-      throw new GroupBattleDeniedError(
-        'DAILY_PLAY_LIMIT',
-        `${policy.joinReason || 'You have reached today’s play limit.'} You can still run a game with "Just host".`,
-      );
-    }
-    return { maxPlayers: policy.hostMaxPlayers, minPlayers: policy.minPlayers, isSubscribed: policy.isSubscribed };
+    return { maxPlayers: policy.hostMaxPlayers, minPlayers: policy.minPlayers, isSubscribed: policy.isSubscribed, creditCost };
   }
 
-  async assertCanJoin(userId: string): Promise<void> {
+  /** Returns the credits this player will pay when the game starts (0 = within their limits). */
+  async assertCanJoin(userId: string): Promise<{ creditCost: number }> {
     const policy = await this.getPolicy(userId);
     if (!policy.canJoin) {
       throw new GroupBattleDeniedError(this.denyCode(policy, 'play'), policy.joinReason || 'You cannot join right now.');
     }
+    return { creditCost: policy.joinWithCredits ? policy.joinCreditCost || 0 : 0 };
   }
 
   async startSession(input: {

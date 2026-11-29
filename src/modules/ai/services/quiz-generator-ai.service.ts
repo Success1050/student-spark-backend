@@ -4,6 +4,7 @@ import { UsageTrackingService } from '../../usage-tracking/usage-tracking.servic
 import { getRandomColor } from '../../../common/utils/helpers.util.js';
 import { OpenAiService } from './openai.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import { sanitizeQuestions } from '../../learning/note-study/quiz-grading.js';
 
 export interface GeneratedQuizQuestionItem {
   question_number: number;
@@ -14,6 +15,10 @@ export interface GeneratedQuizQuestionItem {
   topic: string;
   difficulty: 'easy' | 'medium' | 'hard';
   marks: number;
+  /** Missing = MCQ. TRUE_FALSE uses options ["True","False"]; FILL has no options. */
+  type?: 'MCQ' | 'TRUE_FALSE' | 'FILL';
+  /** FILL only: accepted answers (case/space-insensitive). */
+  accepted_answers?: string[];
 }
 
 export interface GeneratedQuizPayload {
@@ -44,7 +49,11 @@ export class QuizGeneratorAiService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  async generateQuizFromNote(noteId: string, userId: string) {
+  /**
+   * `opts.mixed`: also include TRUE_FALSE and FILL (fill-in-the-blank) questions. Only newer apps
+   * ask for it; older apps keep getting MCQ-only quizzes they can render.
+   */
+  async generateQuizFromNote(noteId: string, userId: string, opts: { mixed?: boolean } = {}) {
     if (!noteId || !userId) {
       throw new BadRequestException('noteId and userId are required');
     }
@@ -63,7 +72,12 @@ export class QuizGeneratorAiService {
       const raw = await this.openAiService.chatCompletion({
         taskType: 'QUIZ',
         systemPrompt: `You are an expert university examiner.
-Generate a 10-question multiple-choice quiz based strictly on the provided note summary.
+${
+  opts.mixed
+    ? `Generate a 10-question quiz based strictly on the provided note summary: about 6 multiple-choice ("type": "MCQ"), 2 true/false ("type": "TRUE_FALSE", options ["True","False"], correct_answer "True" or "False") and 2 fill-in-the-blank ("type": "FILL": the question contains "____", options [], correct_answer is the missing word/phrase, accepted_answers lists 1-4 acceptable spellings/synonyms).`
+    : 'Generate a 10-question multiple-choice quiz based strictly on the provided note summary.'
+}
+Every question MUST have a short "explanation" (why the answer is right) and a specific "topic" from the note.
  Note: time_limit MUST be in seconds (e.g., 600 for 10 minutes).
 Return ONLY valid JSON in this exact format:
 {
@@ -78,6 +92,7 @@ Return ONLY valid JSON in this exact format:
   "questions": [
     {
       "question_number": 1,
+      "type": "MCQ",
       "question": "Question text?",
       "options": ["Option A", "Option B", "Option C", "Option D"],
       "correct_answer": "Exact text of the correct option",
@@ -108,6 +123,19 @@ Return ONLY valid JSON in this exact format:
         study_tips: [],
       });
 
+      // Every question gets a type, a valid answer, an explanation and a topic; broken ones are dropped.
+      const noteTopics = Array.isArray(note.listsOfTopic) ? (note.listsOfTopic as any[]) : [];
+      const firstTopic = String(
+        (typeof noteTopics[0] === 'string' ? noteTopics[0] : noteTopics[0]?.topic || noteTopics[0]?.title) || note.title || 'General',
+      );
+      parsed.questions = sanitizeQuestions(parsed.questions, firstTopic) as GeneratedQuizQuestionItem[];
+      if (!opts.mixed) {
+        // Older apps only render MCQ: drop anything else they couldn't answer.
+        parsed.questions = parsed.questions
+          .filter((q) => q.type !== 'FILL')
+          .map((q, i) => ({ ...q, question_number: i + 1 }));
+      }
+
       if (!parsed.questions?.length) {
         throw new BadRequestException('Failed to generate quiz questions from note');
       }
@@ -117,7 +145,10 @@ Return ONLY valid JSON in this exact format:
         note_title: parsed.quiz_metadata?.note_title || note.title,
         time_limit: Number(parsed.quiz_metadata?.time_limit) || 600,
         course_code: parsed.quiz_metadata?.course_code || note.courseCode || 'General',
-        topics_covered: parsed.quiz_metadata?.topics_covered || [],
+        topics_covered:
+          Array.isArray(parsed.quiz_metadata?.topics_covered) && parsed.quiz_metadata.topics_covered.length
+            ? parsed.quiz_metadata.topics_covered
+            : Array.from(new Set(parsed.questions.map((q) => q.topic))).slice(0, 8),
         total_questions: parsed.questions.length,
       };
 
@@ -148,7 +179,7 @@ Return ONLY valid JSON in this exact format:
       void this.notifications.dispatchNotification({
         userId,
         title: `🧠 New AI Quiz Ready: ${savedQuiz.title}`,
-        body: `${parsed.questions.length} multiple-choice questions generated from "${note.title}". Tap to test your knowledge!`,
+        body: `${parsed.questions.length} ${opts.mixed ? 'practice' : 'multiple-choice'} questions generated from "${note.title}". Tap to test your knowledge!`,
         category: 'STUDY',
         deepLink: `/quizDetails?quizId=${savedQuiz.id}`,
         channels: { inApp: true, push: true, email: false },

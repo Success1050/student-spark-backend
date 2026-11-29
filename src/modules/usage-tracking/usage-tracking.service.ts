@@ -1,6 +1,10 @@
 import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
+import { SparkCreditsService } from '../credits/spark-credits.service.js';
+
+/** verifyQuota let this use go past the daily limit because credits will pay for it. */
+const PENDING_CREDIT_MS = 15 * 60 * 1000;
 
 export type TrackedAction =
   | 'note_upload'
@@ -26,7 +30,48 @@ export class UsageTrackingService {
     private readonly prisma: PrismaService,
     @Optional()
     private readonly entitlements?: SchoolEntitlementsService,
+    @Optional()
+    private readonly credits?: SparkCreditsService,
   ) {}
+
+  /** userId|action -> credits to charge when recordUsage runs (set when over the daily limit). */
+  private readonly pendingCredit = new Map<string, { cost: number; at: number }>();
+
+  /**
+   * Daily limit reached: pay with Spark Credits if the user has enough (and auto-use is on),
+   * otherwise refuse with everything the app needs to offer "Buy credits" / "Upgrade".
+   */
+  private async overLimit(
+    userId: string,
+    actionType: TrackedAction,
+    limit: number,
+    usedToday: number,
+    planLabel: string,
+  ): Promise<{ creditCost: number }> {
+    const cover = this.credits ? await this.credits.canCover(userId, actionType).catch(() => null) : null;
+    if (cover?.covered) {
+      this.pendingCredit.set(`${userId}|${actionType}`, { cost: cover.cost, at: Date.now() });
+      return { creditCost: cover.cost };
+    }
+    const creditsOn = Boolean(cover?.enabled);
+    throw new ForbiddenException({
+      code: 'DAILY_LIMIT_REACHED',
+      limitReached: true,
+      action: actionType,
+      limit,
+      usedToday,
+      creditCost: cover?.cost ?? null,
+      creditBalance: cover?.balance ?? 0,
+      canBuyCredits: creditsOn,
+      autoUseCredits: cover?.autoUse ?? true,
+      error: `Daily limit reached for ${planLabel} (${limit} per day).`,
+      message: creditsOn
+        ? cover && cover.balance >= cover.cost && !cover.autoUse
+          ? `You've used all ${limit} for today on ${planLabel}. Turn on "Use credits automatically" to continue with ${cover.cost} credit${cover.cost === 1 ? '' : 's'}, or upgrade your plan.`
+          : `You've used all ${limit} for today on ${planLabel}. Continue with ${cover?.cost} Spark Credit${cover?.cost === 1 ? '' : 's'} (you have ${cover?.balance ?? 0}) or upgrade your plan.`
+        : `Daily limit reached for ${planLabel} (${limit} per day). Upgrade your plan for more access.`,
+    });
+  }
 
   /**
    * True when the user is on a PAID plan: an active non-free school tier (school members)
@@ -65,7 +110,7 @@ export class UsageTrackingService {
   async verifyQuota(
     userId: string,
     actionType: TrackedAction,
-  ): Promise<{ plan: 'free' | 'premium' | 'pro'; limit: number; usedToday: number }> {
+  ): Promise<{ plan: 'free' | 'premium' | 'pro'; limit: number; usedToday: number; paidWithCredits?: number }> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -177,10 +222,13 @@ export class UsageTrackingService {
       const usedToday = records.reduce((sum, r) => sum + (r.count || 1), 0);
 
       if (usedToday >= limit) {
-        throw new ForbiddenException({
-          error: `Daily limit reached for ${indSnap?.planName || userPlan} (${limit} per day). Upgrade your plan for more access.`,
-          limitReached: true,
-        });
+        const { creditCost } = await this.overLimit(userId, actionType, limit, usedToday, indSnap?.planName || userPlan);
+        return {
+          plan: (indSnap?.planCode || userPlan) as 'free' | 'premium' | 'pro',
+          limit,
+          usedToday,
+          paidWithCredits: creditCost,
+        };
       }
 
       return {
@@ -203,10 +251,8 @@ export class UsageTrackingService {
     const usedToday = records.reduce((sum, r) => sum + (r.count || 1), 0);
 
     if (usedToday >= limit) {
-      throw new ForbiddenException({
-        error: `Daily limit reached for ${userPlan} plan (${limit} per day). Upgrade your plan for more access.`,
-        limitReached: true,
-      });
+      const { creditCost } = await this.overLimit(userId, actionType, limit, usedToday, `the ${userPlan} plan`);
+      return { plan: userPlan, limit, usedToday, paidWithCredits: creditCost };
     }
 
     return { plan: userPlan, limit, usedToday };
@@ -214,21 +260,49 @@ export class UsageTrackingService {
 
   async recordUsage(userId: string, actionType: TrackedAction): Promise<string> {
     const today = new Date().toISOString().split('T')[0];
+    // Over the daily limit and verifyQuota approved paying with credits: charge them now.
+    let creditsSpent = 0;
+    const key = `${userId}|${actionType}`;
+    const pending = this.pendingCredit.get(key);
+    if (pending) {
+      this.pendingCredit.delete(key);
+      if (Date.now() - pending.at < PENDING_CREDIT_MS && this.credits) {
+        const paid = await this.credits.spend(userId, actionType, pending.cost);
+        if (!paid) {
+          // Balance changed since the check (credits spent elsewhere in the meantime).
+          throw new ForbiddenException({
+            code: 'DAILY_LIMIT_REACHED',
+            limitReached: true,
+            canBuyCredits: true,
+            message: "You've reached today's limit and don't have enough Spark Credits left. Top up or upgrade to continue.",
+          });
+        }
+        creditsSpent = paid.spent;
+      }
+    }
     const created = await this.prisma.usageTracking.create({
       data: {
         userId,
         actionType,
         actionDate: today,
         count: 1,
+        creditsSpent,
       },
     });
     return created.id;
   }
 
+  /** Undo a recorded use (the action failed). Credits paid for it are refunded. */
   async rollbackUsage(usageRecordId: string | null): Promise<void> {
     if (!usageRecordId) return;
+    const row = await this.prisma.usageTracking
+      .findUnique({ where: { id: usageRecordId }, select: { userId: true, actionType: true, creditsSpent: true } })
+      .catch(() => null);
     await this.prisma.usageTracking
       .delete({ where: { id: usageRecordId } })
       .catch(() => undefined);
+    if (row && row.creditsSpent > 0 && this.credits) {
+      await this.credits.refund(row.userId, row.creditsSpent, row.actionType).catch(() => undefined);
+    }
   }
 }

@@ -1,3 +1,4 @@
+import { SOLO_LIMITS, clampToRange } from './game-limits.js';
 import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
@@ -9,7 +10,6 @@ import {
   MemoryPair,
   SPEED_MATH_TOPICS,
   buildNoteContext,
-  clampInt,
   generateSpeedMathQuestions,
   normalizeDifficulty,
   parseAiJson,
@@ -567,8 +567,8 @@ export class GamesService {
     const noteContext = usableNote ? buildNoteContext(usableNote) : '';
 
     if (dto.mode === 'MEMORY_MATCH') {
-      const pairCount = clampInt(dto.pairCount, 4, 8, 6);
-      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 45, 300, pairCount * 15);
+      const pairCount = clampToRange(dto.pairCount, SOLO_LIMITS.MEMORY.count, 6);
+      const timeLimitSeconds = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.MEMORY.seconds, pairCount * 15);
       let pairs: MemoryPair[] = [];
 
       if (usableNote) {
@@ -651,8 +651,9 @@ ${noteContext}`,
     }
 
     if (dto.mode === 'CONCEPT_SCRAMBLE') {
-      const roundCount = clampInt(dto.rounds, 3, 10, 5);
-      const roundTimeSeconds = clampInt(dto.timeLimitSeconds, 30, 180, difficulty === 'HARD' ? 60 : 80);
+      const roundCount = clampToRange(dto.rounds, SOLO_LIMITS.SCRAMBLE.count, 5);
+      // Max 60s per word.
+      const roundTimeSeconds = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.SCRAMBLE.seconds, difficulty === 'HARD' ? 45 : 60);
       const [minLen, maxLen] = difficulty === 'EASY' ? [4, 7] : difficulty === 'HARD' ? [7, 12] : [5, 10];
       let rounds: ConceptScrambleRound[] = [];
 
@@ -749,8 +750,9 @@ ${noteContext}`,
     }
 
     if (dto.mode === 'ORDER_IT') {
-      const rounds = clampInt(dto.rounds, 3, 10, 5);
-      const secondsPerRound = clampInt(dto.timeLimitSeconds, 20, 180, difficulty === 'HARD' ? 45 : 60);
+      const rounds = clampToRange(dto.rounds, SOLO_LIMITS.ORDER_IT.count, 5);
+      // Max 60s per puzzle.
+      const secondsPerRound = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.ORDER_IT.seconds, difficulty === 'HARD' ? 45 : 60);
       const res = await this.generalContent.orderRounds({
         userId,
         difficulty,
@@ -772,8 +774,8 @@ ${noteContext}`,
     }
 
     if (dto.mode === 'TRUE_FALSE') {
-      const questionCount = clampInt(dto.questionCount, 10, 40, 20);
-      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 30, 180, 60);
+      const questionCount = clampToRange(dto.questionCount, SOLO_LIMITS.TRUE_FALSE.count, 20);
+      const timeLimitSeconds = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.TRUE_FALSE.seconds, 60);
       const res = await this.generalContent.trueFalseStatements({
         userId,
         difficulty,
@@ -794,8 +796,8 @@ ${noteContext}`,
     }
 
     if (dto.mode === 'QUIZ') {
-      const questionCount = clampInt(dto.questionCount, 5, 20, 10);
-      const secondsPerQuestion = clampInt(dto.timeLimitSeconds, 10, 60, 20);
+      const questionCount = clampToRange(dto.questionCount, SOLO_LIMITS.QUIZ.count, 10);
+      const secondsPerQuestion = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.QUIZ.seconds, 20);
       const questions = await this.generateBattleQuestions(usableNote?.id, undefined, questionCount, userId, {
         difficulty,
         focus: dto.focus,
@@ -813,8 +815,8 @@ ${noteContext}`,
     }
 
     if (dto.mode === 'SPEED_MATH') {
-      const questionCount = clampInt(dto.questionCount, 10, 40, 20);
-      const timeLimitSeconds = clampInt(dto.timeLimitSeconds, 30, 300, 60);
+      const questionCount = clampToRange(dto.questionCount, SOLO_LIMITS.SPEED_MATH.count, 20);
+      const timeLimitSeconds = clampToRange(dto.timeLimitSeconds, SOLO_LIMITS.SPEED_MATH.seconds, 60);
       const requested = Array.isArray(dto.topics) ? dto.topics.map((t) => String(t).toUpperCase()) : [];
       const proceduralTopics = SPEED_MATH_TOPICS.filter((t) => requested.includes(t));
       const wantsNote = requested.includes('NOTE') && Boolean(usableNote);

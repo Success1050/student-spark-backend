@@ -5,6 +5,15 @@ import { UsageTrackingService } from '../../usage-tracking/usage-tracking.servic
 import { getRandomColor, getWatNow } from '../../../common/utils/helpers.util.js';
 import { OpenAiService } from './openai.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import {
+  buildTaskLinks,
+  dayStart,
+  DEFAULT_START_MIN,
+  lagosDay,
+  lagosInstant,
+  parseClockTime,
+  parseExamDay,
+} from '../../learning/pq-plan/study-plan-links.util.js';
 
 export interface StudyPlanTaskItem {
   id: string;
@@ -263,23 +272,46 @@ Return ONLY valid JSON in this exact structure:
       });
       createdPlanId = createdPlan.id;
 
-      const tasksToInsert = parsed.days.flatMap((dayObj) =>
-        (dayObj.tasks || []).map((task) => ({
-          userId,
-          studyPlanId: createdPlan.id,
-          date: new Date(dayObj.date || watNow),
-          dayNumber: Number(dayObj.day_number) || 1,
-          title: task.subject || 'Study Session',
-          topic: task.topic || task.subject || 'General Review',
-          courseCode: task.subject || 'General',
-          color: getRandomColor(),
-          startTime: watNow,
-          endTime: watNow,
-          durationMinutes: Number(task.duration_minutes) || 60,
-          completed: false,
-          isManualSession: false,
+      // Real start/end times (Lagos) from suggested_time + links to notes / quizzes / drills / exam topics.
+      const flatTasks = parsed.days.flatMap((dayObj) => {
+        const day = parseExamDay(dayObj.date) || lagosDay(watNow);
+        let cursor = DEFAULT_START_MIN;
+        return (dayObj.tasks || []).map((task) => {
+          const duration = Number(task.duration_minutes) || 60;
+          const start = parseClockTime(task.suggested_time) ?? cursor;
+          cursor = Math.max(cursor, start + duration);
+          return { dayObj, task, day, start, duration };
+        });
+      });
+      const links = await buildTaskLinks(
+        this.prisma,
+        userId,
+        flatTasks.map(({ task }) => ({
+          planTaskId: task.id,
+          subject: task.subject,
+          topic: task.topic,
+          learningMethod: task.learning_method,
         })),
-      );
+      ).catch(() => flatTasks.map(({ task }) => ({ linkType: null, linkId: null, linkMeta: { planTaskId: task.id } })));
+
+      const tasksToInsert = flatTasks.map(({ dayObj, task, day, start, duration }, idx) => ({
+        userId,
+        studyPlanId: createdPlan.id,
+        date: dayStart(day),
+        dayNumber: Number(dayObj.day_number) || 1,
+        title: task.subject || 'Study Session',
+        topic: task.topic || task.subject || 'General Review',
+        courseCode: task.subject || 'General',
+        color: getRandomColor(),
+        startTime: lagosInstant(day, start),
+        endTime: lagosInstant(day, start + duration),
+        durationMinutes: duration,
+        completed: false,
+        isManualSession: false,
+        linkType: links[idx]?.linkType ?? null,
+        linkId: links[idx]?.linkId ?? null,
+        linkMeta: (links[idx]?.linkMeta ?? { planTaskId: task.id }) as object,
+      }));
 
       if (tasksToInsert.length > 0) {
         await this.prisma.studyTask.createMany({ data: tasksToInsert });

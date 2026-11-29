@@ -1,12 +1,17 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { NoteQuizService, QuizSubmitBody } from '../learning/note-study/note-quiz.service.js';
+import { NoteViewer } from '../learning/note-study/note-access.js';
 
 /**
  * Replaces Supabase 'quizzes' table queries (getAllQuizzes, getspecificQuiz, getUserQuizData)
  */
 @Injectable()
 export class QuizzesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly noteQuiz: NoteQuizService,
+  ) {}
 
   private formatQuiz(quiz: {
     id: string;
@@ -55,26 +60,11 @@ export class QuizzesService {
     return this.formatQuiz(quiz);
   }
 
-  async updateQuizScore(
-    quizId: string,
-    payload: {
-      percentage: number;
-      totalMarks: number;
-      totalPossibleMarks: number;
-      correctCount: number;
-    },
-  ) {
-    const updated = await this.prisma.quiz.update({
-      where: { id: String(quizId) },
-      data: {
-        percentage: Number(payload.percentage) || 0,
-        score: Number(payload.percentage) || 0,
-        totalMarks: Number(payload.totalMarks) || 0,
-        totalPossibleMarks: Number(payload.totalPossibleMarks) || 10,
-        correctCount: Number(payload.correctCount) || 0,
-        completed: true,
-      },
-    });
-    return this.formatQuiz(updated);
+  /**
+   * Save a quiz result. Same response shape as before; when the app also sends `answers` the
+   * server grades them, keeps the attempt (Retry my mistakes) and updates topic mastery.
+   */
+  async updateQuizScore(quizId: string, payload: QuizSubmitBody, viewer: NoteViewer = { id: '' }) {
+    return this.noteQuiz.submit(String(quizId), viewer, payload);
   }
 }
