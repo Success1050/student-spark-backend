@@ -38,12 +38,39 @@ jobs:
       - name: Build NestJS API
         run: npm run build
 
+      # The EC2 instance is too small to compile the app (it runs out of memory), so the
+      # compiled output is built here and copied to the server.
+      - name: Package build output
+        run: tar -czf dist.tgz dist
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-dist
+          path: dist.tgz
+          retention-days: 3
+
   deploy:
     name: Deploy to AWS EC2
     needs: build-check
     runs-on: ubuntu-latest
 
     steps:
+      - name: Download build output
+        uses: actions/download-artifact@v4
+        with:
+          name: api-dist
+
+      - name: Copy build output to EC2
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          port: ${{ secrets.EC2_PORT || 22 }}
+          source: dist.tgz
+          target: student-spark/.deploy
+
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.0
         with:
@@ -58,4 +85,4 @@ jobs:
             git fetch origin main
             git reset --hard origin/main
             chmod +x scripts/deploy-ec2.sh
-            bash scripts/deploy-ec2.sh
+            DIST_TARBALL="$HOME/student-spark/.deploy/dist.tgz" bash scripts/deploy-ec2.sh

@@ -63,3 +63,8 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 # Local credential notes - never commit
 users_credentials.txt
 *credentials*.txt
+
+# deploy artifacts copied by GitHub Actions
+/.deploy
+/dist-next
+/dist-prev

@@ -31,8 +31,36 @@ npx prisma migrate deploy
 echo "[4/6] Generating Prisma client..."
 npx prisma generate
 
-echo "[5/6] Building NestJS application..."
-npm run build
+echo "[5/6] Installing the compiled app..."
+# Never delete the live build before the new one is ready: PM2 keeps running the old code
+# until the reload below, and a failed step must leave a working dist/ behind.
+DIST_TARBALL="${DIST_TARBALL:-}"
+rm -rf dist-next
+if [ -n "$DIST_TARBALL" ] && [ -f "$DIST_TARBALL" ]; then
+  echo "Using the build from GitHub Actions ($DIST_TARBALL)"
+  mkdir -p dist-next
+  tar -xzf "$DIST_TARBALL" -C dist-next --strip-components=1
+else
+  echo "No prebuilt output found: compiling on this server (slow on small instances)."
+  # Small instances run out of memory compiling; make sure there is swap, then cap the heap.
+  if [ "$(swapon --show --noheadings | wc -l)" -eq 0 ] && sudo -n true 2>/dev/null; then
+    echo "Adding a 2 GB swap file..."
+    sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab > /dev/null
+  fi
+  NODE_OPTIONS="--max-old-space-size=1536" npx tsc -p tsconfig.build.json --outDir dist-next
+fi
+if [ ! -f dist-next/main.js ]; then
+  echo "ERROR: the new build has no main.js; keeping the current version."
+  exit 1
+fi
+rm -rf dist-prev
+if [ -d dist ]; then mv dist dist-prev; fi
+mv dist-next dist
+rm -f "$DIST_TARBALL" 2>/dev/null || true
 
 echo "[6/6] Restarting PM2 process..."
 if pm2 describe "$APP_NAME" > /dev/null 2>&1; then
