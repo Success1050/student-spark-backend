@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AdminJobsService } from './services/admin-jobs.service.js';
 import { AiModule } from '../ai/ai.module.js';
 import { ReferralsWalletModule } from '../referrals-wallet/referrals-wallet.module.js';
 import { SuperAdminAuthController } from './super-admin-auth.controller.js';
@@ -28,6 +29,7 @@ import { SuperAdminSettingsService } from './services/super-admin-settings.servi
     SuperAdminCommerceTrustService,
     SuperAdminCommsPortalsService,
     SuperAdminSettingsService,
+    AdminJobsService,
   ],
   exports: [
     SuperAdminAuthService,

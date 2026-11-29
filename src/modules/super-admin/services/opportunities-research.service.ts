@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { AdminJobsService } from './admin-jobs.service.js';
 import { Cron } from '@nestjs/schedule';
 import {
   OpportunityCategory,
@@ -104,6 +105,7 @@ export class OpportunitiesResearchService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly openAi: OpenAiService,
+    private readonly adminJobs: AdminJobsService,
   ) {}
 
   private normalizeUrl(raw: string): string {
@@ -680,6 +682,45 @@ export class OpportunitiesResearchService {
     });
 
     return results;
+  }
+
+  /**
+   * Starts a research run in the background and returns at once (a full run fetches every enabled
+   * source and runs AI classification, which takes minutes: far longer than an HTTP request should).
+   * The console polls the runs list for progress. Only one manual run at a time.
+   */
+  async startResearchInBackground(
+    actorId: string | null,
+    params: { categories?: string[]; customQuery?: string; maxPerSource?: number } = {},
+  ) {
+    const running = await this.prisma.aiResearchRun.findFirst({
+      where: { runType: 'OPPORTUNITIES', status: 'RUNNING', createdAt: { gte: new Date(Date.now() - 30 * 60 * 1000) } },
+      select: { id: true, createdAt: true },
+    });
+    if (running) {
+      return {
+        success: true,
+        started: false,
+        alreadyRunning: true,
+        runId: running.id,
+        message: 'An AI research run is already in progress. New items will appear in Pending Review when it finishes.',
+      };
+    }
+    const job = await this.adminJobs.enqueue('AI_RESEARCH', 'AI research', actorId, async () => {
+      const result: any = await this.runResearch(actorId, params);
+      const created = Number(result?.itemsCreated ?? result?.created ?? result?.run?.itemsCreated ?? 0);
+      return {
+        summary:
+          result?.message ||
+          (created > 0 ? `${created} new item${created === 1 ? '' : 's'} added to Pending Review.` : 'Finished. No new items this time.'),
+      };
+    });
+    return {
+      success: true,
+      started: true,
+      jobId: job.jobId,
+      message: 'AI research started in the background. You can keep working; you will be notified when it finishes.',
+    };
   }
 
   async runResearch(

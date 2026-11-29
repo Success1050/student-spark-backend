@@ -286,6 +286,15 @@ export class SchoolsController {
     return this.schoolsService.getSchoolStaffDetails(schoolId, staffId);
   }
 
+  /** Issue a new temporary password for a staff member / student and return a fresh login slip. */
+  @Post(':schoolId/members/:userId/reset-password')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('RESET_MEMBER_PASSWORD', 'User')
+  resetMemberPassword(@Param('schoolId') schoolId: string, @Param('userId') userId: string) {
+    return this.schoolsService.resetMemberPassword(schoolId, userId);
+  }
+
   @Post(':schoolId/staff')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)

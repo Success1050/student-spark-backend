@@ -27,7 +27,7 @@ export interface StudyProfile {
   label: string;
 }
 
-type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE' | 'ORDER' | 'TRUE_FALSE';
+export type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE' | 'ORDER' | 'TRUE_FALSE';
 
 interface PoolEntry<T> {
   items: T[];
@@ -153,31 +153,76 @@ export class GeneralGameContentService {
   }
 
   /** Returns a cached pool or builds one (concurrent requests share the same AI call). */
+  /** Recently served item keys per user + game kind (to avoid repeats across games). */
+  private readonly recent = new Map<string, string[]>();
+  private static readonly RECENT_MAX = 60;
+
+  recentKeys(userId: string | undefined, kind: PoolKind): string[] {
+    return userId ? this.recent.get(`${userId}|${kind}`) || [] : [];
+  }
+
+  /** Remember what a user was just served so the next game avoids it. */
+  rememberServed(userId: string | undefined, kind: PoolKind, keys: string[]) {
+    if (!userId || keys.length === 0) return;
+    const k = `${userId}|${kind}`;
+    const merged = [...(this.recent.get(k) || []), ...keys.map((x) => x.toLowerCase().trim())];
+    this.recent.set(k, merged.slice(-GeneralGameContentService.RECENT_MAX));
+    if (this.recent.size > 20_000) this.recent.clear();
+  }
+
+  /** Prompt suffix telling the AI what this student has already seen. */
+  avoidText(avoid: string[]): string {
+    if (!avoid.length) return '';
+    const list = avoid.slice(-30).map((a) => `- ${a.slice(0, 90)}`).join('\n');
+    return `\n\nThe student has ALREADY played these recently. Do NOT repeat or rephrase any of them; cover different facts:\n${list}`;
+  }
+
+  /** Last good AI battle questions for this user's profile (quick fallback when the AI is slow). */
+  async cachedBattleQuestions(userId: string | undefined, focus?: string | null, difficulty?: GameDifficulty | null) {
+    const profile = await this.getStudyProfile(userId, focus);
+    const hit = this.pools.get(this.key('BATTLE', profile, difficulty || 'MIXED'));
+    return hit ? shuffle(hit.items as BattleQuestion[]) : [];
+  }
+
+  /**
+   * Fresh AI content for EVERY game (players asked for new questions each time).
+   * - The prompt lists what this user saw recently, and repeats are filtered out.
+   * - The last good batch per profile is kept only as a fallback if the AI fails.
+   */
   private async pool<T>(
     kind: PoolKind,
     profile: StudyProfile,
     difficulty: GameDifficulty | string,
-    build: () => Promise<T[]>,
+    build: (avoid: string[]) => Promise<T[]>,
     minSize: number,
+    opts: { userId?: string; keyOf?: (item: T) => string } = {},
   ): Promise<T[]> {
     const key = this.key(kind, profile, difficulty);
-    const hit = this.pools.get(key);
-    if (hit && Date.now() - hit.createdAt < POOL_TTL_MS && hit.items.length >= minSize) return hit.items as T[];
+    const avoid = this.recentKeys(opts.userId, kind);
+    const flightKey = `${key}|${opts.userId || 'anon'}`;
 
-    const running = this.inflight.get(key);
+    const running = this.inflight.get(flightKey);
     if (running) return (await running) as T[];
 
-    // One retry: AI calls occasionally time out or return unusable JSON.
-    const attempt = async () => {
+    const fresh = async (): Promise<T[]> => {
+      // One retry: AI calls occasionally time out or return unusable JSON.
+      let items: T[] = [];
       try {
-        const first = await build();
-        if (first.length >= minSize) return first;
+        items = await build(avoid);
       } catch (err) {
         this.logger.warn(`General ${kind} content attempt failed, retrying: ${(err as Error).message}`);
       }
-      return build();
+      if (items.length < minSize) items = await build(avoid);
+      // Drop anything the user has seen recently (if enough new items remain).
+      if (opts.keyOf && avoid.length) {
+        const seen = new Set(avoid);
+        const unseen = items.filter((it) => !seen.has(opts.keyOf!(it).toLowerCase().trim()));
+        if (unseen.length >= minSize) items = unseen;
+      }
+      return items;
     };
-    const job = attempt()
+
+    const job = fresh()
       .then((items) => {
         if (items.length >= minSize) {
           if (this.pools.size >= MAX_POOLS) {
@@ -185,15 +230,18 @@ export class GeneralGameContentService {
             if (oldest) this.pools.delete(oldest);
           }
           this.pools.set(key, { items, createdAt: Date.now() });
+          return items;
         }
-        return items;
+        throw new Error(`only ${items.length} usable items`);
       })
       .catch((err) => {
         this.logger.warn(`General ${kind} content generation failed: ${(err as Error).message}`);
-        return [] as T[];
+        // Fallback: the last good batch for this profile (still better than fixed lists).
+        const hit = this.pools.get(key);
+        return hit && Date.now() - hit.createdAt < POOL_TTL_MS * 4 ? (hit.items as T[]) : ([] as T[]);
       })
-      .finally(() => this.inflight.delete(key));
-    this.inflight.set(key, job as Promise<unknown[]>);
+      .finally(() => this.inflight.delete(flightKey));
+    this.inflight.set(flightKey, job as Promise<unknown[]>);
     return job;
   }
 
@@ -215,14 +263,14 @@ export class GeneralGameContentService {
       'MEMORY',
       profile,
       difficulty,
-      async () => {
+      async (avoid) => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
           temperature: 0.7,
           maxTokens: 1600,
           systemPrompt:
             'You design fair, accurate study games for Nigerian students. Facts must be correct and appropriate for the level. Reply with JSON only.',
-          userPrompt: `Create 18 "match the pair" cards for ${this.describe(profile)}.
+          userPrompt: `Create 14 "match the pair" cards for ${this.describe(profile)}.
 Spread them across the subjects listed.
 
 RULES
@@ -234,14 +282,17 @@ RULES
 - ${this.levelGuide(difficulty)}
 - "kind" is "TERM" (term -> meaning), "QUESTION" (question -> answer) or "FORMULA" (formula -> what it calculates).
 
-Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}`,
+Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}${this.avoidText(avoid)}`,
         });
         const parsed = parseAiJson(raw);
         return validateMemoryPairs(Array.isArray(parsed) ? parsed : parsed?.pairs);
       },
       8,
+      { userId, keyOf: (p) => p.prompt },
     );
-    return { pairs: shuffle(pairs), label: profile.label };
+    const served = shuffle(pairs);
+    this.rememberServed(userId, 'MEMORY', served.slice(0, 8).map((p) => p.prompt));
+    return { pairs: served, label: profile.label };
   }
 
   async scrambleRounds(
@@ -255,14 +306,14 @@ Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}`,
       'SCRAMBLE',
       profile,
       difficulty,
-      async () => {
+      async (avoid) => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
           temperature: 0.7,
           maxTokens: 2000,
           systemPrompt:
             'You design fair, accurate word-guessing study games for Nigerian students. Reply with JSON only.',
-          userPrompt: `Create 14 "guess the concept" rounds for ${this.describe(profile)}.
+          userPrompt: `Create 12 "guess the concept" rounds for ${this.describe(profile)}.
 Spread them across the subjects listed.
 
 Each ANSWER is ONE real word or standard single-word term: ${minLen}-${maxLen} letters, A-Z only. No abbreviations and no joined-up phrases (bad: LINKEDLIST, NPCLASS).
@@ -272,15 +323,18 @@ For each round give:
 - "hints": exactly 3 extra hints, vague to very helpful, about its meaning, use or an example. NEVER reveal letters, the letter count, or the word.
 ${this.levelGuide(difficulty)}
 
-Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"...","hints":["...","...","..."]}]}`,
+Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"...","hints":["...","...","..."]}]}${this.avoidText(avoid)}`,
         });
         const parsed = parseAiJson(raw);
         const items: any[] = Array.isArray(parsed) ? parsed : parsed?.rounds || [];
         return validateScrambleRounds(items, profile.subjects[0] || 'General', 'general-scramble');
       },
       5,
+      { userId, keyOf: (r) => r.word },
     );
-    return { rounds: shuffle(rounds), label: profile.label };
+    const servedRounds = shuffle(rounds);
+    this.rememberServed(userId, 'SCRAMBLE', servedRounds.slice(0, 10).map((r) => r.word));
+    return { rounds: servedRounds, label: profile.label };
   }
 
   /** General multiple-choice questions for live battles (host's profile picks the subjects). */
@@ -295,14 +349,14 @@ Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"
       'BATTLE',
       profile,
       difficulty || 'MIXED',
-      async () => {
+      async (avoid) => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
           temperature: 0.7,
-          maxTokens: 3500,
+          maxTokens: 2400,
           systemPrompt:
             'You write competitive, fair, accurate 4-option quiz questions for Nigerian students. Reply with JSON only.',
-          userPrompt: `Write 24 multiple-choice questions for a live quiz battle between classmates: ${this.describe(profile)}.
+          userPrompt: `Write ${Math.max(8, count + 4)} multiple-choice questions for a live quiz battle between classmates: ${this.describe(profile)}.
 ${profile.subjects.length > 1 ? 'Spread them across the subjects listed. ' : ''}${difficulty ? this.levelGuide(difficulty) : 'Mix easy, medium and hard.'}
 
 RULES
@@ -311,14 +365,16 @@ RULES
 - Facts must be correct for this level of study.
 - "explanation": one short sentence on why the answer is right.
 
-Reply ONLY with JSON: {"questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","category":"Biology"}]}`,
+Reply ONLY with JSON: {"questions":[{"question":"...","options":["A","B","C","D"],"correctIndex":0,"explanation":"...","category":"Biology"}]}${this.avoidText(avoid)}`,
         });
         const parsed = parseAiJson(raw);
         const items: any[] = Array.isArray(parsed) ? parsed : parsed?.questions || [];
         return validateBattleItems(items, profile.subjects[0] || 'General', 'general-battle');
       },
-      10,
+      Math.min(10, Math.max(5, count)),
+      { userId, keyOf: (q) => q.question },
     );
+    this.rememberServed(userId, 'BATTLE', questions.slice(0, count).map((q) => q.question));
     // Fresh option order and ids for every game, so a reused pool doesn't look identical.
     return shuffle(questions)
       .slice(0, count)
@@ -377,14 +433,18 @@ Reply ONLY with JSON: {"statements":[{"statement":"...","isTrue":true,"explanati
           temperature: 0.5,
           maxTokens: 1800,
           systemPrompt: system,
-          userPrompt: `${this.orderPrompt(o.count + 2, o.difficulty, 'using ONLY facts from the note below')}
+          userPrompt: `${this.orderPrompt(o.count + 2, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(this.recentKeys(o.userId, 'ORDER'))}
 
 NOTE:
 ${o.noteContext}`,
         });
         const parsed = parseAiJson(raw);
         const rounds = validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, o.noteTitle || 'Note', 'order-note');
-        if (rounds.length >= 3) return { rounds: shuffle(rounds).slice(0, o.count), label: o.noteTitle || 'Your note' };
+        if (rounds.length >= 3) {
+          const served = shuffle(rounds).slice(0, o.count);
+          this.rememberServed(o.userId, 'ORDER', served.map((r) => r.title));
+          return { rounds: served, label: o.noteTitle || 'Your note' };
+        }
       } catch (err) {
         this.logger.warn(`Order It (note) generation failed: ${(err as Error).message}`);
       }
@@ -394,20 +454,23 @@ ${o.noteContext}`,
       'ORDER',
       profile,
       o.difficulty,
-      async () => {
+      async (avoid) => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
           temperature: 0.7,
           maxTokens: 2600,
           systemPrompt: system,
-          userPrompt: this.orderPrompt(14, o.difficulty, `for ${this.describe(profile)}`),
+          userPrompt: this.orderPrompt(10, o.difficulty, `for ${this.describe(profile)}`) + this.avoidText(avoid),
         });
         const parsed = parseAiJson(raw);
         return validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, profile.subjects[0] || 'General', 'order');
       },
       5,
+      { userId: o.userId, keyOf: (r) => r.title },
     );
-    return { rounds: shuffle(rounds).slice(0, o.count), label: profile.label };
+    const servedOrder = shuffle(rounds).slice(0, o.count);
+    this.rememberServed(o.userId, 'ORDER', servedOrder.map((r) => r.title));
+    return { rounds: servedOrder, label: profile.label };
   }
 
   /** True/False statements from a note (not cached) or general content (cached pool). */
@@ -427,14 +490,18 @@ ${o.noteContext}`,
           temperature: 0.5,
           maxTokens: Math.min(3500, 90 * (o.count + 4) + 200),
           systemPrompt: system,
-          userPrompt: `${this.trueFalsePrompt(o.count + 4, o.difficulty, 'using ONLY facts from the note below')}
+          userPrompt: `${this.trueFalsePrompt(o.count + 4, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(this.recentKeys(o.userId, 'TRUE_FALSE'))}
 
 NOTE:
 ${o.noteContext}`,
         });
         const parsed = parseAiJson(raw);
         const st = validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, o.noteTitle || 'Note', 'tf-note');
-        if (st.length >= Math.min(8, o.count)) return { statements: shuffle(st).slice(0, o.count), label: o.noteTitle || 'Your note' };
+        if (st.length >= Math.min(8, o.count)) {
+          const served = shuffle(st).slice(0, o.count);
+          this.rememberServed(o.userId, 'TRUE_FALSE', served.map((x) => x.statement));
+          return { statements: served, label: o.noteTitle || 'Your note' };
+        }
       } catch (err) {
         this.logger.warn(`True/False (note) generation failed: ${(err as Error).message}`);
       }
@@ -444,19 +511,22 @@ ${o.noteContext}`,
       'TRUE_FALSE',
       profile,
       o.difficulty,
-      async () => {
+      async (avoid) => {
         const raw = await this.openai.chatCompletion({
           taskType: 'QUIZ',
           temperature: 0.7,
-          maxTokens: 3800,
+          maxTokens: 2600,
           systemPrompt: system,
-          userPrompt: this.trueFalsePrompt(44, o.difficulty, `for ${this.describe(profile)}`),
+          userPrompt: this.trueFalsePrompt(30, o.difficulty, `for ${this.describe(profile)}`) + this.avoidText(avoid),
         });
         const parsed = parseAiJson(raw);
         return validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, profile.subjects[0] || 'General', 'tf');
       },
       12,
+      { userId: o.userId, keyOf: (st) => st.statement },
     );
-    return { statements: shuffle(statements).slice(0, o.count), label: profile.label };
+    const servedTf = shuffle(statements).slice(0, o.count);
+    this.rememberServed(o.userId, 'TRUE_FALSE', servedTf.map((st) => st.statement));
+    return { statements: servedTf, label: profile.label };
   }
 }

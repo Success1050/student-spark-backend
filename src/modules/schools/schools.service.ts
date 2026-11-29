@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -1916,15 +1917,27 @@ export class SchoolsService {
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
     let user = await this.prisma.user.findUnique({ where: { email: staffEmail } });
-    if (user) {
-      // Never let a school silently take over an account that belongs elsewhere.
-      if (user.role === 'SUPER_ADMIN' || (user.schoolId && user.schoolId !== schoolId)) {
+    // One email = one role per school. The same email may be used in OTHER schools (new membership).
+    const existingStaffTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, staffEmail) : null;
+    if (user && assignedRole !== 'SCHOOL_FINANCE' && assignedRole !== 'SCHOOL_ADMIN') {
+      const otherTeacher = await this.prisma.teacherProfile.findUnique({
+        where: { userId: user.id },
+        select: { school: { select: { name: true } } },
+      });
+      if (otherTeacher) {
         throw new BadRequestException(
-          `The email "${staffEmail}" is already used by another account. Please use a different email.`,
+          `"${staffEmail}" is already a teacher at ${otherTeacher.school?.name || 'another school'}. Teaching at more than one school with the same email isn't supported yet. Please use a different email.`,
         );
       }
     }
-    const isExistingAccount = Boolean(user);
+    const isExistingAccount = Boolean(user) && !existingStaffTenant?.schoolManaged;
+    if (user && existingStaffTenant?.schoolManaged) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
+      });
+      await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+    }
     if (!user) {
       user = await this.prisma.user.create({
         data: {
@@ -1938,42 +1951,26 @@ export class SchoolsService {
           referralCode: `STF-${Math.floor(100000 + Math.random() * 900000)}`,
         },
       });
-    } else {
+    } else if (!existingStaffTenant?.hasOtherSchools) {
+      // Independent learner joining their first school: this school becomes their home.
       user = await this.prisma.user.update({
         where: { id: user.id },
-        data: {
-          fullName: dto.fullName.trim(),
-          role: assignedRole,
-          schoolId,
-          loginId: cleanStaffId,
-          mustChangePassword: true,
-        },
+        data: { role: assignedRole, schoolId, loginId: cleanStaffId },
       });
     }
+    // Existing accounts in other schools keep their details and password; they just gain this school.
 
-    let membership = await this.prisma.membership.findFirst({
-      where: { userId: user.id, schoolId },
+    const membership = await this.prisma.membership.create({
+      data: {
+        userId: user.id,
+        schoolId,
+        role: assignedRole,
+        loginId: cleanStaffId,
+        mustChangePassword: !isExistingAccount,
+        isDefault: !existingStaffTenant?.hasOtherSchools,
+        status: 'ACTIVE',
+      },
     });
-    if (!membership) {
-      membership = await this.prisma.membership.create({
-        data: {
-          userId: user.id,
-          schoolId,
-          role: assignedRole,
-          loginId: cleanStaffId,
-          mustChangePassword: true,
-          status: 'ACTIVE',
-        },
-      });
-    } else {
-      membership = await this.prisma.membership.update({
-        where: { id: membership.id },
-        data: {
-          role: assignedRole,
-          loginId: cleanStaffId,
-        },
-      });
-    }
 
     let parsedYears: number | null = null;
     if (dto.yearsOfExperience !== undefined && dto.yearsOfExperience !== null && dto.yearsOfExperience !== '') {
@@ -2462,15 +2459,27 @@ export class SchoolsService {
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
     let user = await this.prisma.user.findUnique({ where: { email: studentEmail } });
+    // One email = one role per school. The same email may be used in OTHER schools (new membership).
+    const existingStudentTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, studentEmail) : null;
     if (user) {
-      // Never let a school silently take over an account that belongs elsewhere.
-      if (user.role === 'SUPER_ADMIN' || (user.schoolId && user.schoolId !== schoolId)) {
+      const otherStudent = await this.prisma.studentProfile.findUnique({
+        where: { userId: user.id },
+        select: { school: { select: { name: true } } },
+      });
+      if (otherStudent) {
         throw new BadRequestException(
-          `The email "${studentEmail}" is already used by another account. Please use a different email.`,
+          `"${studentEmail}" is already a student at ${otherStudent.school?.name || 'another school'}. Being a student at more than one school with the same email isn't supported yet. Please use a different email.`,
         );
       }
     }
-    const isExistingAccount = Boolean(user);
+    const isExistingAccount = Boolean(user) && !existingStudentTenant?.schoolManaged;
+    if (user && existingStudentTenant?.schoolManaged) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
+      });
+      await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+    }
     if (!user) {
       user = await this.prisma.user.create({
         data: {
@@ -2485,35 +2494,26 @@ export class SchoolsService {
           referralCode: `STU-${Math.floor(100000 + Math.random() * 900000)}`,
         },
       });
-    } else {
+    } else if (!existingStudentTenant?.hasOtherSchools) {
+      // Independent learner joining their first school: this school becomes their home.
       user = await this.prisma.user.update({
         where: { id: user.id },
-        data: {
-          fullName: dto.fullName.trim(),
-          role: 'STUDENT',
-          schoolId,
-          classId: dto.classId || null,
-          loginId: cleanMatric,
-          mustChangePassword: true,
-        },
+        data: { role: 'STUDENT', schoolId, classId: dto.classId || null, loginId: cleanMatric },
       });
     }
+    // Existing accounts in other schools keep their details and password; they just gain this school.
 
-    let membership = await this.prisma.membership.findFirst({
-      where: { userId: user.id, schoolId },
+    const membership = await this.prisma.membership.create({
+      data: {
+        userId: user.id,
+        schoolId,
+        role: 'STUDENT',
+        loginId: cleanMatric,
+        mustChangePassword: !isExistingAccount,
+        isDefault: !existingStudentTenant?.hasOtherSchools,
+        status: 'ACTIVE',
+      },
     });
-    if (!membership) {
-      membership = await this.prisma.membership.create({
-        data: {
-          userId: user.id,
-          schoolId,
-          role: 'STUDENT',
-          loginId: cleanMatric,
-          mustChangePassword: true,
-          status: 'ACTIVE',
-        },
-      });
-    }
 
     const studentProfile = await this.prisma.studentProfile.create({
       data: {
@@ -3824,4 +3824,94 @@ export class SchoolsService {
 
     return { success: true, school };
   }
+
+  /**
+   * School admin issues a NEW temporary password for a member and gets a fresh login slip.
+   * (Passwords are hashed, so an old password can never be shown again.)
+   * SECURITY: only accounts this school manages (home school = this school) can be reset. A person
+   * whose account belongs to another school or who signed up independently keeps their own password.
+   */
+  async resetMemberPassword(schoolId: string, memberUserId: string) {
+    const [school, membership, user] = await Promise.all([
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true, schoolCode: true } }),
+      this.prisma.membership.findFirst({ where: { schoolId, userId: memberUserId }, select: { role: true, loginId: true } }),
+      this.prisma.user.findUnique({
+        where: { id: memberUserId },
+        select: { id: true, email: true, fullName: true, role: true, schoolId: true, loginId: true },
+      }),
+    ]);
+    if (!school || !user || !membership) throw new NotFoundException('This person is not a member of your school.');
+    if (membership.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN') {
+      throw new ForbiddenException('Admin passwords can only be reset by StudentSpark support or the admin themselves.');
+    }
+    const otherSchools = await this.prisma.membership.count({ where: { userId: user.id, schoolId: { not: schoolId } } });
+    if (user.schoolId !== schoolId || otherSchools > 0) {
+      throw new ForbiddenException(
+        `${user.fullName || 'This person'} signs in with their own password because their account also belongs to another school or was created by them. Ask them to use "Forgot password" on the sign-in screen.`,
+      );
+    }
+    const temporaryPassword = generateInitialPassword();
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { passwordHash: await bcrypt.hash(temporaryPassword, 10), mustChangePassword: true },
+    });
+    await this.prisma.membership.updateMany({ where: { schoolId, userId: user.id }, data: { mustChangePassword: true } });
+    // Sign the person out everywhere: old sessions must not survive a password reset.
+    await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
+    return {
+      success: true,
+      credentialSlip: {
+        fullName: user.fullName,
+        role: membership.role,
+        loginId: membership.loginId || user.loginId,
+        email: user.email,
+        initialPassword: temporaryPassword,
+        schoolName: school.name,
+        schoolCode: school.schoolCode,
+        generatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  /**
+   * Tenant rule: an email can hold only ONE role in a school, but may be used in other schools.
+   * Throws if the account already belongs to this school (any role) or is a super admin.
+   * Returns whether the account already belongs to other schools.
+   */
+  private async assertEmailFreeInSchool(
+    user: { id: string; role: string; schoolId: string | null; fullName: string | null },
+    schoolId: string,
+    email: string,
+  ): Promise<{ hasOtherSchools: boolean; schoolManaged: boolean }> {
+    if (user.role === 'SUPER_ADMIN') {
+      throw new BadRequestException(`The email "${email}" can't be added to a school. Please use a different email.`);
+    }
+    const memberships = await this.prisma.membership.findMany({
+      where: { userId: user.id },
+      select: { schoolId: true, role: true },
+    });
+    const here = memberships.find((m) => m.schoolId === schoolId);
+    // Older accounts created before memberships existed: still in this school if they have a profile here.
+    let legacyHere = false;
+    if (!here && user.schoolId === schoolId) {
+      const [tp, sp] = await Promise.all([
+        this.prisma.teacherProfile.findFirst({ where: { userId: user.id, schoolId }, select: { id: true } }),
+        this.prisma.studentProfile.findFirst({ where: { userId: user.id, schoolId }, select: { id: true } }),
+      ]);
+      legacyHere = Boolean(tp || sp);
+    }
+    if (here || legacyHere) {
+      const role = String(here?.role || user.role).replace('SCHOOL_', '').replace('_', ' ').toLowerCase();
+      throw new ConflictException(
+        `"${email}" already belongs to ${user.fullName || 'someone'} (${role}) in this school. ` +
+          'Each person can have only one role in a school. Please use a different email.',
+      );
+    }
+    const hasOtherSchools = memberships.length > 0 || Boolean(user.schoolId && user.schoolId !== schoolId);
+    // Previously removed from THIS school and not in any other: the school manages this account,
+    // so re-adding them issues a fresh temporary password (instead of "use your existing password").
+    const schoolManaged = !hasOtherSchools && user.schoolId === schoolId;
+    return { hasOtherSchools, schoolManaged };
+  }
+
 }

@@ -1,3 +1,4 @@
+import { AdminJobsService } from './services/admin-jobs.service.js';
 import {
   Body,
   Controller,
@@ -54,6 +55,7 @@ export class SuperAdminController {
     private readonly commerceTrust: SuperAdminCommerceTrustService,
     private readonly commsPortals: SuperAdminCommsPortalsService,
     private readonly settings: SuperAdminSettingsService,
+    private readonly adminJobs: AdminJobsService,
   ) {}
 
   // =========================================================================
@@ -163,7 +165,24 @@ export class SuperAdminController {
     @UserId() actorId: string,
     @Body() dto: OnboardInstitutionDto,
   ) {
-    return this.institutions.onboardInstitution(actorId, dto);
+    // Runs in the background: the console shows a task indicator and the credentials once ready.
+    const label = dto?.name?.trim() ? `Create ${dto.name.trim()}` : 'Create institution';
+    return this.adminJobs.enqueue('ONBOARD_INSTITUTION', label, actorId, async () => {
+      const result: any = await this.institutions.onboardInstitution(actorId, dto);
+      return { summary: result?.message || 'Institution created.', secret: result?.credentialsHandover || null };
+    });
+  }
+
+  /** Background tasks for the console header indicator. */
+  @Get('jobs')
+  listAdminJobs(@UserId() actorId: string) {
+    return this.adminJobs.list(actorId);
+  }
+
+  /** Task detail; returns one-time credentials (wiped after this view). */
+  @Get('jobs/:id')
+  getAdminJob(@UserId() actorId: string, @Param('id') id: string) {
+    return this.adminJobs.reveal(actorId, id);
   }
 
   @Get('institutions/:id')
@@ -707,7 +726,7 @@ export class SuperAdminController {
       maxPerSource?: number;
     },
   ) {
-    return this.opportunitiesResearch.runResearch(actorId, dto || {});
+    return this.opportunitiesResearch.startResearchInBackground(actorId, dto || {});
   }
 
   @Post('opportunities/research/backfill-images')

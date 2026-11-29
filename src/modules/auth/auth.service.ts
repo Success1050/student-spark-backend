@@ -126,6 +126,8 @@ export class AuthService {
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
+      // Unique id: two sign-ins in the same second must not produce the same token (unique column).
+      .setJti(randomUUID())
       .setExpirationTime('90d')
       .sign(secret);
 
@@ -304,7 +306,10 @@ export class AuthService {
     return `${masked}@${parts[1]}`;
   }
 
-  private async generateAndSendLoginOtp(user: { id: string; email: string; fullName: string | null }) {
+  private async generateAndSendLoginOtp(
+    user: { id: string; email: string; fullName: string | null },
+    membershipId: string | null = null,
+  ) {
     // Invalidate previous unused OTPs for this user
     await this.prisma.loginOtp.updateMany({
       where: { userId: user.id, isUsed: false },
@@ -321,6 +326,7 @@ export class AuthService {
         code,
         tempTicket,
         expiresAt,
+        membershipId,
       },
     });
 
@@ -375,6 +381,8 @@ export class AuthService {
         OR: [
           { email },
           { loginId: { equals: rawIdentifier, mode: 'insensitive' } },
+          // A school-issued login ID (one per school membership) also signs in to that school.
+          { memberships: { some: { loginId: { equals: rawIdentifier, mode: 'insensitive' } } } },
         ],
       },
       include: {
@@ -391,14 +399,20 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    // Which school is this sign-in for? A school login ID picks that school; an email picks the default.
+    const idLower = rawIdentifier.toLowerCase();
+    const chosenMembership =
+      user.memberships?.find((m) => (m.loginId || '').toLowerCase() === idLower) ||
+      user.memberships?.find((m) => m.isDefault) ||
+      user.memberships?.[0] ||
+      null;
+
     if (user.role !== 'SUPER_ADMIN') {
-      const primaryMembership =
-        user.memberships?.find((m) => m.isDefault) || user.memberships?.[0];
-      this.assertUserNotSuspended(user, primaryMembership);
-      this.assertSchoolNotSuspended(primaryMembership?.school || user.school);
+      this.assertUserNotSuspended(user, chosenMembership as any);
+      this.assertSchoolNotSuspended(chosenMembership?.school || user.school);
     }
 
-    return this.generateAndSendLoginOtp(user);
+    return this.generateAndSendLoginOtp(user, chosenMembership?.id || null);
   }
 
   async verifyLoginOtp(dto: VerifyLoginOtpDto) {
@@ -453,7 +467,11 @@ export class AuthService {
     });
 
     const targetUser = otpRecord.user;
-    let targetMembership = targetUser.memberships?.[0] || null;
+    const targetMembership =
+      targetUser.memberships?.find((m) => m.id === otpRecord.membershipId) ||
+      targetUser.memberships?.find((m) => m.isDefault) ||
+      targetUser.memberships?.[0] ||
+      null;
     const activeSchool = targetMembership?.school || targetUser.school;
     const effectiveRole = targetMembership?.role || targetUser.role;
 
@@ -488,6 +506,8 @@ export class AuthService {
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()
+      // Unique id: two sign-ins in the same second must not produce the same token (unique column).
+      .setJti(randomUUID())
       .setExpirationTime('90d')
       .sign(secret);
 

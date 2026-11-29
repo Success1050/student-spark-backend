@@ -1640,6 +1640,26 @@ model GameMatch {
   @@map("game_matches")
 }
 
+/// Long-running super-admin tasks (institution onboarding, AI research) run in the background.
+model AdminJob {
+  id         String    @id @default(uuid())
+  type       String
+  title      String
+  status     String    @default("RUNNING") // RUNNING | DONE | FAILED
+  actorId    String?
+  /// Summary shown in the console (never secrets).
+  summary    String?
+  /// One-time sensitive result (e.g. new admin credentials). Wiped after it is first viewed / 24 h.
+  secretJson Json?
+  error      String?
+  createdAt  DateTime  @default(now())
+  finishedAt DateTime?
+  viewedAt   DateTime?
+
+  @@index([actorId, createdAt])
+  @@map("admin_jobs")
+}
+
 /// One row per verified personal-plan payment. The unique Paystack reference makes crediting idempotent.
 model SubscriptionPayment {
   id           String   @id @default(uuid())
@@ -1710,15 +1730,17 @@ model Notification {
 }
 
 model LoginOtp {
-  id         String   @id @default(uuid())
-  userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  code       String
-  tempTicket String   @unique
-  expiresAt  DateTime
-  attempts   Int      @default(0)
-  isUsed     Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  code         String
+  tempTicket   String   @unique
+  expiresAt    DateTime
+  attempts     Int      @default(0)
+  isUsed       Boolean  @default(false)
+  /// The school membership the user signed in for (e.g. via that school's login ID).
+  membershipId String?
+  createdAt    DateTime @default(now())
 
   @@index([tempTicket])
   @@index([userId])

@@ -592,7 +592,7 @@ RULES
 - EASY: core ideas. MEDIUM: important details. HARD: finer details, numbers and distinctions.
 - "kind" is "TERM" (term -> meaning), "QUESTION" (question -> answer) or "FORMULA" (formula -> what it calculates).
 
-Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}
+Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'MEMORY'))}
 
 NOTE:
 ${noteContext}`,
@@ -630,6 +630,7 @@ ${noteContext}`,
       }
 
       const chosenPairs = shuffleArray(pairs).slice(0, pairCount);
+      this.generalContent.rememberServed(userId, 'MEMORY', chosenPairs.map((p) => p.prompt));
       const cards: MemoryMatchCard[] = [];
       chosenPairs.forEach((pair, idx) => {
         const pairId = `pair-${idx + 1}`;
@@ -671,7 +672,7 @@ For each round give:
 - "hints": exactly 3 extra hints, from vague to very helpful, each about the concept's meaning, use or context (e.g. "Where is it used?", an example, a related idea). NEVER reveal letters, the letter count, or the word itself.
 If the note is not academic (e.g. a CV), use key words from it (skills, tools, roles, places).
 
-Reply ONLY with JSON: {"rounds":[{"word":"PROTOTYPE","clue":"...","hints":["...","...","..."]}]}
+Reply ONLY with JSON: {"rounds":[{"word":"PROTOTYPE","clue":"...","hints":["...","...","..."]}]}${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'SCRAMBLE'))}
 
 NOTE:
 ${noteContext}`,
@@ -734,6 +735,7 @@ ${noteContext}`,
           ...r,
           hints: (r.hints && r.hints.length > 0 ? r.hints : [`It is a key idea in ${r.category}.`]).slice(0, 3),
         }));
+      this.generalContent.rememberServed(userId, 'SCRAMBLE', selectedRounds.map((r) => r.word));
 
       return {
         success: true,
@@ -1189,7 +1191,7 @@ Return ONLY valid JSON matching this structure:
     "explanation": "Brief 1-sentence reason why this is correct",
     "category": "${category || note.title || 'Academic Concept'}"
   }
-]`;
+]${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'BATTLE'))}`;
 
           const rawText = await this.openaiService.chatCompletion({
             taskType: 'QUIZ',
@@ -1220,7 +1222,10 @@ Return ONLY valid JSON matching this structure:
                 q.correctIndex >= 0 &&
                 q.correctIndex < 4,
             );
-            if (fromNote.length >= total) return fromNote;
+            if (fromNote.length >= total) {
+              this.generalContent.rememberServed(userId, 'BATTLE', fromNote.map((q: BattleQuestion) => q.question));
+              return fromNote;
+            }
             if (fromNote.length >= 3) {
               const topUp = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]).slice(0, total - fromNote.length);
               return [...fromNote, ...topUp];
@@ -1236,15 +1241,18 @@ Return ONLY valid JSON matching this structure:
     const generalJob = this.generalContent
       .battleQuestions(userId, total, { difficulty: opts.difficulty, focus: opts.focus })
       .catch(() => [] as BattleQuestion[]);
-    // With no chosen topic, don't keep players waiting on a cold AI pool (first game can take
-    // 20-30 s): after 12 s use the standard set. The AI keeps filling the cache for the next game.
+    // With no chosen topic, don't keep players waiting too long: after 20 s use the student's last
+    // AI batch (or the standard set). The AI result still lands in the cache for the next game.
     const general = opts.focus
       ? await generalJob
       : await Promise.race([
           generalJob,
-          new Promise<BattleQuestion[]>((resolve) => setTimeout(() => resolve([]), 12_000)),
+          new Promise<BattleQuestion[]>((resolve) => setTimeout(() => resolve([]), 20_000)),
         ]);
     if (general.length >= total) return general;
+    // AI slow / failed: reuse this student's last AI batch before the fixed list.
+    const cached = await this.generalContent.cachedBattleQuestions(userId, opts.focus, opts.difficulty).catch(() => []);
+    if (cached.length >= total) return cached.slice(0, total);
     const shuffled = shuffleArray([...DEFAULT_BATTLE_QUESTIONS]);
     return [...general, ...shuffled].slice(0, total);
   }

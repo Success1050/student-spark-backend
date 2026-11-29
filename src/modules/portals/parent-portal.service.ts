@@ -761,6 +761,18 @@ export class ParentPortalService {
       temporaryPassword = null;
     }
 
+    // Tenant rule: one role per school. Never turn a teacher / admin / student of this school into a parent.
+    const existingHere = await this.prisma.membership.findUnique({
+      where: { schoolId_userId: { schoolId: caller.schoolId, userId: parentUser.id } },
+      select: { role: true },
+    });
+    if (existingHere && existingHere.role !== UserRole.PARENT) {
+      throw new BadRequestException(
+        `"${email}" already belongs to someone with a ${String(existingHere.role).replace('SCHOOL_', '').toLowerCase()} role in this school. ` +
+          'Each person can have only one role in a school. Please use a different email for the parent.',
+      );
+    }
+
     await this.prisma.membership
       .upsert({
         where: {
