@@ -10,6 +10,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { OpenAiService } from '../ai/services/openai.service.js';
+import { PdfParserService } from '../ai/services/pdf-parser.service.js';
 import { AssessmentsGradingService } from '../assessments-grading/assessments-grading.service.js';
 import {
   getDefaultTraitsConfig,
@@ -23,6 +24,7 @@ export class TeacherService {
     private readonly notificationsService: NotificationsService,
     private readonly storage: StorageService,
     private readonly openAiService: OpenAiService,
+    private readonly pdfParser: PdfParserService,
     private readonly gradingService: AssessmentsGradingService,
   ) {}
 
@@ -2264,5 +2266,299 @@ Return ONLY valid JSON:
         createdAt: q.createdAt.toISOString(),
       })),
     };
+  }
+
+  /**
+   * ============================================================================
+   * SCHEME OF WORK STUDIO (Upload paper/PDF/text, parse into weeks, generate notes)
+   * ============================================================================
+   */
+
+  async listTeacherSchemes(userId: string, subjectId?: string) {
+    const schemes = await this.prisma.teacherSchemeOfWork.findMany({
+      where: {
+        userId,
+        ...(subjectId ? { subjectId } : {}),
+      },
+      include: {
+        subject: {
+          include: {
+            schoolClass: { select: { id: true, name: true, levelCode: true } },
+          },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    return schemes.map((s) => ({
+      id: s.id,
+      subjectId: s.subjectId,
+      subjectName: s.subject?.name,
+      courseCode: s.subject?.courseCode,
+      classId: s.subject?.schoolClass?.id,
+      className: s.subject?.schoolClass?.name,
+      termLabel: s.termLabel,
+      title: s.title,
+      weeks: Array.isArray(s.weeksJson) ? s.weeksJson : [],
+      rawText: s.rawText,
+      updatedAt: s.updatedAt.toISOString(),
+      createdAt: s.createdAt.toISOString(),
+    }));
+  }
+
+  async parseSchemeOfWork(
+    userId: string,
+    payload: {
+      subjectId: string;
+      termLabel?: string;
+      rawText?: string;
+      fileBase64?: string;
+      fileName?: string;
+      mimeType?: string;
+    },
+  ) {
+    if (!payload.subjectId) {
+      throw new BadRequestException('Please select a subject/course first.');
+    }
+
+    const subject = await this.prisma.schoolSubject.findUnique({
+      where: { id: payload.subjectId },
+      include: { schoolClass: { select: { name: true, levelCode: true } } },
+    });
+    if (!subject) {
+      throw new NotFoundException('Subject/course not found.');
+    }
+
+    let extracted = '';
+    if (payload.fileBase64) {
+      const cleanB64 = payload.fileBase64.includes('base64,')
+        ? payload.fileBase64.split('base64,')[1]
+        : payload.fileBase64;
+      const buffer = Buffer.from(cleanB64, 'base64');
+      const mime = (payload.mimeType || '').toLowerCase();
+      const lowerName = (payload.fileName || '').toLowerCase();
+
+      if (mime.startsWith('text/') || lowerName.endsWith('.txt') || lowerName.endsWith('.md')) {
+        extracted = buffer.toString('utf8');
+      } else if (mime.startsWith('image/') || /\.(jpg|jpeg|png|webp)$/i.test(lowerName)) {
+        extracted = await this.openAiService.extractTextFromImageBatch([cleanB64]);
+      } else if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+        extracted = await this.pdfParser.extractTextFromPdfBuffer(buffer);
+      } else {
+        throw new BadRequestException('Upload a photo (JPG/PNG), PDF, or text file of your scheme.');
+      }
+    }
+
+    const combinedText = [extracted.trim(), (payload.rawText || '').trim()]
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 14000);
+
+    if (!combinedText) {
+      throw new BadRequestException(
+        'Provide written weeks text or upload a clear photo/PDF of your Scheme of Work.',
+      );
+    }
+
+    const termLabel = payload.termLabel?.trim() || 'First Term';
+    const className = subject.schoolClass?.name || subject.schoolClass?.levelCode || 'Class';
+    let parsedWeeks: Array<{
+      weekNumber: number;
+      weekLabel: string;
+      topic: string;
+      subtopics: string[];
+      objectives: string[];
+    }> = [];
+
+    const hasRealKey = await this.openAiService.hasConfiguredKey('SUMMARIZER');
+    if (hasRealKey) {
+      try {
+        const raw = await this.openAiService.chatCompletion({
+          taskType: 'SUMMARIZER',
+          systemPrompt: `You are an expert academic curriculum parser for ${subject.courseCode} (${subject.name}, ${className}).
+Extract the teacher's exact weekly Scheme of Work from their paper/PDF/notes, preserving EVERY week number and exact topic wording they wrote.
+Return ONLY valid JSON:
+{
+  "title": "Suggested title e.g. First Term Scheme - Basic Science",
+  "weeks": [
+    {
+      "weekNumber": 1,
+      "weekLabel": "Week 1",
+      "topic": "Exact week topic title",
+      "subtopics": ["Subtopic A", "Subtopic B"],
+      "objectives": ["Objective 1"]
+    }
+  ]
+}`,
+          userPrompt: `Term: ${termLabel}\nSubject: ${subject.name} (${subject.courseCode}) - ${className}\n\nScheme Content:\n${combinedText}`,
+          temperature: 0.2,
+        });
+        const aiOut = this.openAiService.cleanJsonOutput<{
+          title?: string;
+          weeks?: any[];
+        }>(raw, {});
+        if (Array.isArray(aiOut.weeks) && aiOut.weeks.length > 0) {
+          parsedWeeks = aiOut.weeks.map((w, idx) => ({
+            weekNumber: Number(w.weekNumber) || idx + 1,
+            weekLabel: String(w.weekLabel || `Week ${Number(w.weekNumber) || idx + 1}`),
+            topic: String(w.topic || `Week ${idx + 1} Topic`).trim(),
+            subtopics: Array.isArray(w.subtopics) ? w.subtopics.map(String).filter(Boolean) : [],
+            objectives: Array.isArray(w.objectives) ? w.objectives.map(String).filter(Boolean) : [],
+          }));
+        }
+      } catch {
+        // Fallback line parser below
+      }
+    }
+
+    // Deterministic parser fallback if offline or AI didn't split weeks
+    if (parsedWeeks.length === 0) {
+      const lines = combinedText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 2);
+
+      let currentWeek: {
+        weekNumber: number;
+        weekLabel: string;
+        topic: string;
+        subtopics: string[];
+        objectives: string[];
+      } | null = null;
+
+      for (const line of lines) {
+        const wkMatch = line.match(/^(?:week|wk)\s*(\d+)\s*[:\-.)]?\s*(.+)$/i);
+        const numMatch = line.match(/^(\d{1,2})\s*[.)\-:]\s*(.+)$/);
+        if (wkMatch) {
+          if (currentWeek) parsedWeeks.push(currentWeek);
+          const wkNum = Number(wkMatch[1]) || parsedWeeks.length + 1;
+          currentWeek = {
+            weekNumber: wkNum,
+            weekLabel: `Week ${wkNum}`,
+            topic: wkMatch[2].trim(),
+            subtopics: [],
+            objectives: [],
+          };
+        } else if (numMatch) {
+          if (currentWeek) parsedWeeks.push(currentWeek);
+          const wkNum = Number(numMatch[1]) || parsedWeeks.length + 1;
+          currentWeek = {
+            weekNumber: wkNum,
+            weekLabel: `Week ${wkNum}`,
+            topic: numMatch[2].trim(),
+            subtopics: [],
+            objectives: [],
+          };
+        } else if (currentWeek) {
+          currentWeek.subtopics.push(line.replace(/^[•\-*]\s*/, ''));
+        } else {
+          const wkNum = parsedWeeks.length + 1;
+          parsedWeeks.push({
+            weekNumber: wkNum,
+            weekLabel: `Week ${wkNum}`,
+            topic: line.replace(/^[•\-*]\s*/, ''),
+            subtopics: [],
+            objectives: [],
+          });
+        }
+      }
+      if (currentWeek) parsedWeeks.push(currentWeek);
+    }
+
+    return {
+      subjectId: subject.id,
+      termLabel,
+      title: `${termLabel} Scheme · ${subject.name} (${className})`,
+      rawText: combinedText,
+      weeks: parsedWeeks,
+    };
+  }
+
+  async saveTeacherScheme(
+    userId: string,
+    payload: {
+      id?: string;
+      subjectId: string;
+      termLabel?: string;
+      title?: string;
+      rawText?: string;
+      weeks: Array<{
+        weekNumber: number;
+        weekLabel?: string;
+        topic: string;
+        subtopics?: string[];
+        objectives?: string[];
+        noteId?: string | null;
+      }>;
+    },
+  ) {
+    if (!payload.subjectId || !Array.isArray(payload.weeks) || payload.weeks.length === 0) {
+      throw new BadRequestException('Subject and at least 1 scheme week are required.');
+    }
+
+    const profile = await this.findTeacherProfile(userId);
+    const subject = await this.prisma.schoolSubject.findUnique({
+      where: { id: payload.subjectId },
+      include: { schoolClass: { select: { name: true } } },
+    });
+    if (!subject) throw new NotFoundException('Subject/course not found.');
+
+    const termLabel = payload.termLabel?.trim() || 'First Term';
+    const title =
+      payload.title?.trim() ||
+      `${termLabel} Scheme · ${subject.name}${subject.schoolClass?.name ? ` (${subject.schoolClass.name})` : ''}`;
+
+    const cleanWeeks = payload.weeks.map((w, idx) => ({
+      weekNumber: Number(w.weekNumber) || idx + 1,
+      weekLabel: String(w.weekLabel || `Week ${Number(w.weekNumber) || idx + 1}`),
+      topic: String(w.topic || `Week ${idx + 1}`).trim(),
+      subtopics: Array.isArray(w.subtopics) ? w.subtopics.filter(Boolean) : [],
+      objectives: Array.isArray(w.objectives) ? w.objectives.filter(Boolean) : [],
+      noteId: w.noteId || null,
+    }));
+
+    if (payload.id) {
+      const existing = await this.prisma.teacherSchemeOfWork.findUnique({
+        where: { id: payload.id },
+      });
+      if (existing && existing.userId === userId) {
+        const updated = await this.prisma.teacherSchemeOfWork.update({
+          where: { id: payload.id },
+          data: {
+            subjectId: payload.subjectId,
+            termLabel,
+            title,
+            weeksJson: cleanWeeks as any,
+            ...(payload.rawText !== undefined ? { rawText: payload.rawText } : {}),
+          },
+        });
+        return { ...updated, weeks: cleanWeeks };
+      }
+    }
+
+    const created = await this.prisma.teacherSchemeOfWork.create({
+      data: {
+        userId,
+        schoolId: profile.schoolId,
+        subjectId: payload.subjectId,
+        termLabel,
+        title,
+        weeksJson: cleanWeeks as any,
+        rawText: payload.rawText || null,
+      },
+    });
+    return { ...created, weeks: cleanWeeks };
+  }
+
+  async deleteTeacherScheme(userId: string, schemeId: string) {
+    const existing = await this.prisma.teacherSchemeOfWork.findUnique({
+      where: { id: schemeId },
+    });
+    if (!existing) throw new NotFoundException('Scheme of work not found.');
+    if (existing.userId !== userId) {
+      throw new ForbiddenException('You can only delete schemes you created.');
+    }
+    await this.prisma.teacherSchemeOfWork.delete({ where: { id: schemeId } });
+    return { success: true, id: schemeId };
   }
 }

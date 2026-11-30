@@ -204,4 +204,58 @@ export class AiController {
       userId,
     });
   }
+
+  @Post('ai/tutor-extract')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+      fileFilter: (
+        _req: unknown,
+        file: { mimetype?: string; originalname?: string },
+        cb: (error: Error | null, accept: boolean) => void,
+      ) => {
+        const mime = (file.mimetype || '').toLowerCase();
+        const name = (file.originalname || '').toLowerCase();
+        const ok =
+          mime === 'application/pdf' ||
+          mime.startsWith('image/') ||
+          mime.startsWith('text/') ||
+          name.endsWith('.pdf') ||
+          name.endsWith('.txt') ||
+          name.endsWith('.md');
+        cb(
+          ok
+            ? null
+            : new BadRequestException('Upload a PDF, image, or plain text file.'),
+          ok,
+        );
+      },
+    }),
+  )
+  async extractTutorFile(
+    @UploadedFile()
+    file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+  ) {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('No file uploaded');
+    }
+    return this.aiTutor.extractStudyFileForTutor(
+      file.buffer,
+      file.originalname || 'study-file',
+      file.mimetype,
+    );
+  }
+
+  @Post('tutor-extract')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 15 * 1024 * 1024 },
+    }),
+  )
+  async extractTutorFileAlias(
+    @UploadedFile()
+    file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+  ) {
+    return this.extractTutorFile(file);
+  }
 }

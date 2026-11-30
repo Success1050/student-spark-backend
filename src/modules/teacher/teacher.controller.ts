@@ -197,6 +197,76 @@ export class TeacherController {
   }
 
   /**
+   * GET /teacher/schemes
+   */
+  @Get('schemes')
+  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  listSchemes(
+    @UserId() userId: string,
+    @Query('subjectId') subjectId?: string,
+  ) {
+    return this.teacherService.listTeacherSchemes(userId, subjectId);
+  }
+
+  /**
+   * POST /teacher/schemes/parse
+   */
+  @Post('schemes/parse')
+  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  parseScheme(
+    @UserId() userId: string,
+    @Body()
+    body: {
+      subjectId: string;
+      termLabel?: string;
+      rawText?: string;
+      fileBase64?: string;
+      fileName?: string;
+      mimeType?: string;
+    },
+  ) {
+    return this.teacherService.parseSchemeOfWork(userId, body);
+  }
+
+  /**
+   * POST /teacher/schemes
+   */
+  @Post('schemes')
+  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @AuditAction('TEACHER_SCHEME_SAVED', 'TeacherSchemeOfWork')
+  saveScheme(
+    @UserId() userId: string,
+    @Body()
+    body: {
+      id?: string;
+      subjectId: string;
+      termLabel?: string;
+      title?: string;
+      rawText?: string;
+      weeks: Array<{
+        weekNumber: number;
+        weekLabel?: string;
+        topic: string;
+        subtopics?: string[];
+        objectives?: string[];
+        noteId?: string | null;
+      }>;
+    },
+  ) {
+    return this.teacherService.saveTeacherScheme(userId, body);
+  }
+
+  /**
+   * DELETE /teacher/schemes/:id
+   */
+  @Delete('schemes/:id')
+  @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @AuditAction('TEACHER_SCHEME_DELETED', 'TeacherSchemeOfWork')
+  deleteScheme(@UserId() userId: string, @Param('id') id: string) {
+    return this.teacherService.deleteTeacherScheme(userId, id);
+  }
+
+  /**
    * GET /teacher/cbt
    */
   @Get('cbt')

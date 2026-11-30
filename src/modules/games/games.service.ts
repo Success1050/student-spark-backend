@@ -1587,6 +1587,100 @@ Return ONLY valid JSON matching this structure:
   }
 
   /**
+   * Persists XP, streaks & match history for socket-hosted 1v1 Quiz Battles (where rooms start directly over WS).
+   */
+  async recordSocketBattleResult(params: {
+    roomPin: string;
+    hostUserId: string;
+    opponentUserId?: string;
+    isAiOpponent?: boolean;
+    hostScore: number;
+    opponentScore: number;
+    winnerId?: string | null;
+  }) {
+    const isTie = params.hostScore === params.opponentScore;
+    const resolvedWinnerId =
+      params.winnerId !== undefined
+        ? params.winnerId
+        : isTie
+          ? null
+          : params.hostScore > params.opponentScore
+            ? params.hostUserId
+            : params.opponentUserId || null;
+
+    const hostXpAward = isTie ? 40 : resolvedWinnerId === params.hostUserId ? 60 : 25;
+    const realOpponentId =
+      !params.isAiOpponent &&
+      params.opponentUserId &&
+      params.opponentUserId !== 'ai-scholar-bot'
+        ? params.opponentUserId
+        : null;
+    const opponentXpAward = isTie
+      ? 40
+      : realOpponentId && resolvedWinnerId === realOpponentId
+        ? 60
+        : 25;
+
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    const hostExists = await this.prisma.user
+      .findUnique({ where: { id: params.hostUserId }, select: { id: true, schoolId: true } })
+      .catch(() => null);
+
+    if (hostExists) {
+      await this.prisma.user
+        .update({
+          where: { id: hostExists.id },
+          data: {
+            xpPoints: { increment: hostXpAward },
+            streak: { increment: 1 },
+            lastCompletedDate: todayStr,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    if (realOpponentId) {
+      await this.prisma.user
+        .update({
+          where: { id: realOpponentId },
+          data: {
+            xpPoints: { increment: opponentXpAward },
+            streak: { increment: 1 },
+            lastCompletedDate: todayStr,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    if (hostExists) {
+      await this.prisma.gameMatch
+        .create({
+          data: {
+            mode: 'QUIZ_BATTLE_1V1',
+            status: 'COMPLETED',
+            hostUserId: hostExists.id,
+            opponentUserId: realOpponentId,
+            schoolId: hostExists.schoolId,
+            inviteCode: `${params.roomPin}-${Date.now().toString().slice(-4)}`,
+            questionsJson: [] as any,
+            hostScore: params.hostScore,
+            opponentScore: params.opponentScore,
+            winnerId: realOpponentId ? resolvedWinnerId || null : resolvedWinnerId === hostExists.id ? hostExists.id : null,
+            xpAwarded: Math.max(hostXpAward, opponentXpAward),
+            completedAt: new Date(),
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    return {
+      hostXpAwarded: hostXpAward,
+      opponentXpAwarded: opponentXpAward,
+    };
+  }
+
+  /**
    * Dispatches challenge invite notification to a classmate
    */
   async inviteBattleFriend(senderUserId: string, dto: InviteBattleFriendDto) {

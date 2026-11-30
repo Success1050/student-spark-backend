@@ -37,6 +37,7 @@ import {
 import type { OnboardInstitutionDto } from './services/super-admin-institutions.service.js';
 import { SuperAdminSubscriptionsService } from './services/super-admin-subscriptions.service.js';
 import { OpportunitiesResearchService } from './services/opportunities-research.service.js';
+import { OpportunityPasteService } from './services/opportunity-paste.service.js';
 import { BooksAiResearchService } from './services/books-ai-research.service.js';
 import { SuperAdminCommerceTrustService } from './services/super-admin-commerce-trust.service.js';
 import { SuperAdminCommsPortalsService } from './services/super-admin-comms-portals.service.js';
@@ -51,6 +52,7 @@ export class SuperAdminController {
     private readonly institutions: SuperAdminInstitutionsService,
     private readonly subscriptions: SuperAdminSubscriptionsService,
     private readonly opportunitiesResearch: OpportunitiesResearchService,
+    private readonly opportunityPaste: OpportunityPasteService,
     private readonly booksResearch: BooksAiResearchService,
     private readonly commerceTrust: SuperAdminCommerceTrustService,
     private readonly commsPortals: SuperAdminCommsPortalsService,
@@ -786,6 +788,15 @@ export class SuperAdminController {
       page: page ? Number(page) : undefined,
       limit: limit ? Number(limit) : undefined,
     });
+  }
+
+  /**
+   * "Paste a job post": turn text copied from WhatsApp / Telegram / email into opportunity drafts
+   * (nothing is saved; publish each draft with POST opportunities).
+   */
+  @Post('opportunities/parse-text')
+  parseOpportunityText(@Body() dto: { text?: string; defaultCategory?: string; sourceName?: string }) {
+    return this.opportunityPaste.parse(dto);
   }
 
   @Post('opportunities')

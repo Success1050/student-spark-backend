@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import AdmZip from 'adm-zip';
 import * as bcrypt from 'bcryptjs';
+import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
 import { AuthSessionsService } from '../auth/auth-sessions.service.js';
 import { SignJWT } from 'jose';
 import { randomBytes, randomUUID } from 'crypto';
@@ -75,7 +76,61 @@ export class SchoolsService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly sessions: AuthSessionsService,
+    private readonly entitlements: SchoolEntitlementsService,
   ) {}
+
+  /**
+   * Seats used vs the school's plan limits. Students and staff are counted from school memberships
+   * (one per person per school). No plan assigned = no limit.
+   */
+  async getSeatUsage(schoolId: string) {
+    const school = await this.prisma.school.findUnique({
+      where: { id: schoolId },
+      select: { id: true, name: true, maxSeats: true, tier: { select: { name: true, maxStudentSeats: true, maxStaffSeats: true } } },
+    });
+    if (!school) throw new NotFoundException('School not found');
+    const [studentMembers, studentProfiles, staffMembers, teacherProfiles, flags] = await Promise.all([
+      this.prisma.membership.count({ where: { schoolId, role: 'STUDENT' } }),
+      this.prisma.studentProfile.count({ where: { schoolId } }),
+      this.prisma.membership.count({ where: { schoolId, role: { in: ['TEACHER', 'SCHOOL_ADMIN', 'SCHOOL_FINANCE'] } } }),
+      this.prisma.teacherProfile.count({ where: { schoolId } }),
+      this.entitlements.getBillingEnforcementFlags(),
+    ]);
+    // Older accounts may have a profile but no membership row: count whichever is larger.
+    const students = Math.max(studentMembers, studentProfiles);
+    const staff = Math.max(staffMembers, teacherProfiles);
+    const studentLimit = school.tier ? school.maxSeats || school.tier.maxStudentSeats : null;
+    const staffLimit = school.tier ? school.tier.maxStaffSeats : null;
+    return {
+      success: true,
+      planName: school.tier?.name || null,
+      /** Limits only block new members once "Enforce School Subscriptions" is on. */
+      enforced: flags.enforceInstitutionSubscriptions,
+      students: { used: students, limit: studentLimit, left: studentLimit === null ? null : Math.max(0, studentLimit - students) },
+      staff: { used: staff, limit: staffLimit, left: staffLimit === null ? null : Math.max(0, staffLimit - staff) },
+    };
+  }
+
+  /** Blocks adding students / staff beyond the plan's seats (when school subscriptions are enforced). */
+  async assertSeatsAvailable(schoolId: string, kind: 'students' | 'staff', adding = 1) {
+    const usage = await this.getSeatUsage(schoolId);
+    if (!usage.enforced) return usage;
+    const bucket = usage[kind];
+    if (bucket.limit === null || bucket.used + adding <= bucket.limit) return usage;
+    const noun = kind === 'students' ? 'student' : 'staff';
+    throw new ForbiddenException({
+      code: 'SEAT_LIMIT_REACHED',
+      kind,
+      used: bucket.used,
+      limit: bucket.limit,
+      left: bucket.left,
+      planName: usage.planName,
+      message:
+        adding > 1 && (bucket.left ?? 0) > 0
+          ? `You're adding ${adding} ${noun}s but your plan (${usage.planName}) has only ${bucket.left} ${noun} seat${bucket.left === 1 ? '' : 's'} left (${bucket.used} of ${bucket.limit} used). Remove some rows or ask StudentSpark to upgrade your plan.`
+          : `Your plan (${usage.planName}) allows ${bucket.limit} ${noun} seat${bucket.limit === 1 ? '' : 's'} and all are in use. Remove an inactive ${noun} or ask StudentSpark to upgrade your plan.`,
+    });
+  }
 
   /**
    * Resolve school by code or slug for public login UI preview
@@ -1884,6 +1939,7 @@ export class SchoolsService {
 
     const school = await this.prisma.school.findUnique({ where: { id: schoolId } });
     if (!school) throw new NotFoundException('School not found');
+    await this.assertSeatsAvailable(schoolId, 'staff');
 
     const providedStaffId = dto.staffId?.trim().toUpperCase();
     let cleanStaffId = providedStaffId;
@@ -2422,6 +2478,7 @@ export class SchoolsService {
 
     const school = await this.prisma.school.findUnique({ where: { id: schoolId } });
     if (!school) throw new NotFoundException('School not found');
+    await this.assertSeatsAvailable(schoolId, 'students');
 
     const providedMatric = dto.matricOrAdmissionNo?.trim().toUpperCase();
     let cleanMatric = providedMatric;
@@ -3178,6 +3235,8 @@ export class SchoolsService {
     if (!dto.students?.length) {
       throw new BadRequestException('Student rows are required for bulk import.');
     }
+    // Don't half-import: refuse the whole file if it doesn't fit in the plan's seats.
+    await this.assertSeatsAvailable(schoolId, 'students', dto.students.length);
 
     const [departments, classes, school] = await Promise.all([
       this.prisma.department.findMany({ where: { schoolId } }),
@@ -3566,6 +3625,7 @@ export class SchoolsService {
       matric = await this.generateUniqueMemberId(campaign.school, 'STU');
     }
 
+    await this.assertSeatsAvailable(campaign.schoolId, 'students');
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const departmentId = dto.departmentId || campaign.departmentId || null;
     const classId = dto.classId || campaign.classId || null;

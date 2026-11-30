@@ -9,6 +9,7 @@ import { SuperAdminService } from './super-admin.service.js';
 import { SuperAdminAnalyticsService } from './services/super-admin-analytics.service.js';
 import { SuperAdminInstitutionsService } from './services/super-admin-institutions.service.js';
 import { SuperAdminSubscriptionsService } from './services/super-admin-subscriptions.service.js';
+import { OpportunityPasteService } from './services/opportunity-paste.service.js';
 import { OpportunitiesResearchService } from './services/opportunities-research.service.js';
 import { BooksAiResearchService } from './services/books-ai-research.service.js';
 import { SuperAdminCommerceTrustService } from './services/super-admin-commerce-trust.service.js';
@@ -19,6 +20,7 @@ import { SuperAdminSettingsService } from './services/super-admin-settings.servi
   imports: [AiModule, ReferralsWalletModule],
   controllers: [SuperAdminAuthController, SuperAdminController],
   providers: [
+    OpportunityPasteService,
     SuperAdminAuthService,
     SuperAdminService,
     SuperAdminAnalyticsService,

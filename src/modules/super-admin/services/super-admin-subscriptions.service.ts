@@ -78,7 +78,11 @@ export class SuperAdminSubscriptionsService {
 
   /** Students billed for a school: active student profiles, but never below the plan's minimum. */
   private async billableStudents(schoolId: string, minBillable: number) {
-    const students = await this.prisma.studentProfile.count({ where: { schoolId } });
+    const [profiles, members] = await Promise.all([
+      this.prisma.studentProfile.count({ where: { schoolId } }),
+      this.prisma.membership.count({ where: { schoolId, role: 'STUDENT' } }),
+    ]);
+    const students = Math.max(profiles, members);
     return { students, billable: Math.max(students, Math.max(0, minBillable || 0)) };
   }
 
@@ -482,11 +486,29 @@ export class SuperAdminSubscriptionsService {
       },
     });
 
+    // Schools already above the new plan's seats keep their members but can't add more.
+    const overCapacity: Array<{ schoolId: string; name: string; students: number; limit: number }> = [];
+    for (const school of targetSchools) {
+      const [profiles, members] = await Promise.all([
+        this.prisma.studentProfile.count({ where: { schoolId: school.id } }),
+        this.prisma.membership.count({ where: { schoolId: school.id, role: 'STUDENT' } }),
+      ]);
+      const students = Math.max(profiles, members);
+      if (students > tier.maxStudentSeats) {
+        overCapacity.push({ schoolId: school.id, name: school.name, students, limit: tier.maxStudentSeats });
+      }
+    }
+
     return {
       success: true,
       assignedCount: targetSchools.length,
       tierName: tier.name,
-      message: `Assigned "${tier.name}" to ${targetSchools.length} institution(s).`,
+      overCapacity,
+      message:
+        `Assigned "${tier.name}" to ${targetSchools.length} institution(s).` +
+        (overCapacity.length
+          ? ` Warning: ${overCapacity.map((o) => `${o.name} has ${o.students} students (plan allows ${o.limit})`).join('; ')}. They keep their students but can't add new ones until upgraded.`
+          : ''),
     };
   }
 

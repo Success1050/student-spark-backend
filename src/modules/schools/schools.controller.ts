@@ -286,6 +286,14 @@ export class SchoolsController {
     return this.schoolsService.getSchoolStaffDetails(schoolId, staffId);
   }
 
+  /** Seats used vs the plan's student / staff limits. */
+  @Get(':schoolId/seats')
+  @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  getSeatUsage(@Param('schoolId') schoolId: string) {
+    return this.schoolsService.getSeatUsage(schoolId);
+  }
+
   /** Issue a new temporary password for a staff member / student and return a fresh login slip. */
   @Post(':schoolId/members/:userId/reset-password')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')

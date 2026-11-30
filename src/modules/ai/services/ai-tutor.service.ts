@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { OpenAiService } from './openai.service.js';
+import { PdfParserService } from './pdf-parser.service.js';
 import { DrmWatermarkService } from '../../marketplace/drm/drm-watermark.service.js';
 import { AiTutorChatDto } from '../dto/ai-requests.dto.js';
 
@@ -23,7 +24,54 @@ export class AiTutorService {
     private readonly prisma: PrismaService,
     private readonly openAi: OpenAiService,
     private readonly drmService: DrmWatermarkService,
+    private readonly pdfParser: PdfParserService,
   ) {}
+
+  /**
+   * Extracts readable text from a PDF, photo/image, or plain text file uploaded
+   * directly inside the AI Tutor so students can ask questions about it immediately.
+   */
+  async extractStudyFileForTutor(
+    fileBuffer: Buffer,
+    fileName: string,
+    mimeType?: string,
+  ): Promise<{ fileName: string; extractedText: string; charCount: number; preview: string }> {
+    const lowerName = (fileName || '').toLowerCase();
+    const mime = (mimeType || '').toLowerCase();
+    let rawText = '';
+
+    if (
+      mime.startsWith('text/') ||
+      lowerName.endsWith('.txt') ||
+      lowerName.endsWith('.md') ||
+      lowerName.endsWith('.csv')
+    ) {
+      rawText = fileBuffer.toString('utf8');
+    } else if (mime.startsWith('image/')) {
+      rawText = await this.openAi.extractTextFromImageBatch([fileBuffer.toString('base64')]);
+    } else if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
+      rawText = await this.pdfParser.extractTextFromPdfBuffer(fileBuffer);
+    } else {
+      throw new BadRequestException(
+        'Unsupported file type. Upload a PDF, image (JPG/PNG/WEBP), or text file.',
+      );
+    }
+
+    const cleaned = rawText.replace(/\u0000/g, '').trim();
+    if (!cleaned) {
+      throw new BadRequestException(
+        'Could not extract readable text from this file. Try a clearer photo or searchable PDF.',
+      );
+    }
+
+    const clipped = cleaned.slice(0, 14000);
+    return {
+      fileName: fileName || 'Uploaded Document',
+      extractedText: clipped,
+      charCount: clipped.length,
+      preview: clipped.slice(0, 240),
+    };
+  }
 
   async chatWithTutor(dto: AiTutorChatDto): Promise<AiTutorResponse> {
     let contextTitle = 'General Study Material';

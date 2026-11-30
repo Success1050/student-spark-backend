@@ -12,6 +12,8 @@ import { GamesService } from '../games.service.js';
 import { GameAccessService } from '../game-access.service.js';
 import { BattleQuestion } from '../dto/games.dto.js';
 
+type BattleGameType = 'QUIZ' | 'SPEED_MATH' | 'TRUE_FALSE';
+
 interface ActiveBattleRoom {
   matchId: string;
   roomPin: string;
@@ -26,6 +28,10 @@ interface ActiveBattleRoom {
   opponentAvatar?: string;
   opponentScore: number;
   isAiOpponent?: boolean;
+  gameType: BattleGameType;
+  durationPerQuestion: number;
+  difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
+  focus?: string;
   questions: BattleQuestion[];
   /** Questions are still being generated (AI). Joiners can enter; the duel starts when ready. */
   preparing?: boolean;
@@ -58,7 +64,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
   constructor(
     private readonly gamesService: GamesService,
     private readonly gameAccess: GameAccessService,
-  ) {}
+  ) { }
 
   /** Super-admin game lock for 1v1 battles. Emits battle:error and returns false when locked. */
   private async allowed(client: Socket, userId?: string): Promise<boolean> {
@@ -110,6 +116,106 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     }
   }
 
+  private normalizeBattleOpts(payload?: {
+    gameType?: string;
+    focus?: string;
+    difficulty?: string;
+    questionCount?: number;
+    secondsPerQuestion?: number;
+    mathTopics?: string[];
+    noteId?: string;
+  }) {
+    const rawType = String(payload?.gameType || 'QUIZ').toUpperCase();
+    const gameType: BattleGameType =
+      rawType === 'SPEED_MATH' || rawType === 'TRUE_FALSE' ? rawType : 'QUIZ';
+    const rawDiff = String(payload?.difficulty || 'MEDIUM').toUpperCase();
+    const difficulty: 'EASY' | 'MEDIUM' | 'HARD' =
+      rawDiff === 'EASY' || rawDiff === 'HARD' ? rawDiff : 'MEDIUM';
+    const qRaw = Math.round(Number(payload?.questionCount));
+    const questionCount =
+      Number.isFinite(qRaw) && qRaw > 0 ? Math.min(20, Math.max(5, qRaw)) : 5;
+    const sRaw = Math.round(Number(payload?.secondsPerQuestion));
+    const secondsPerQuestion =
+      Number.isFinite(sRaw) && sRaw > 0 ? Math.min(60, Math.max(8, sRaw)) : 15;
+    const focus =
+      typeof payload?.focus === 'string' && payload.focus.trim()
+        ? payload.focus.trim().slice(0, 80)
+        : undefined;
+    const mathTopics = Array.isArray(payload?.mathTopics)
+      ? payload.mathTopics.map((t) => String(t).toUpperCase()).filter(Boolean)
+      : undefined;
+    return {
+      gameType,
+      difficulty,
+      questionCount,
+      secondsPerQuestion,
+      focus,
+      mathTopics,
+      noteId: payload?.noteId,
+    };
+  }
+
+  private async prepareBattleQuestions(
+    userId: string,
+    opts: ReturnType<QuizBattleGateway['normalizeBattleOpts']>,
+  ): Promise<BattleQuestion[]> {
+    if (opts.gameType === 'SPEED_MATH') {
+      const res: any = await this.gamesService.generateSoloGame(
+        userId,
+        {
+          mode: 'SPEED_MATH',
+          difficulty: opts.difficulty,
+          questionCount: Math.max(10, opts.questionCount),
+          noteId: opts.noteId,
+          topics: opts.mathTopics?.length
+            ? opts.mathTopics
+            : ['ARITHMETIC', 'PERCENTAGES', 'ALGEBRA'],
+        },
+        { skipAccessCheck: true },
+      );
+      const list = Array.isArray(res?.questions) ? res.questions : [];
+      return list.slice(0, opts.questionCount).map((q: any, idx: number) => ({
+        id: q.id || `sm-${idx + 1}`,
+        question: q.question,
+        options: Array.isArray(q.options) ? q.options : [],
+        correctIndex: typeof q.correctIndex === 'number' ? q.correctIndex : 0,
+        explanation: q.explanation,
+        category: q.category || 'Speed Math',
+      }));
+    }
+
+    if (opts.gameType === 'TRUE_FALSE') {
+      const res: any = await this.gamesService.generateSoloGame(
+        userId,
+        {
+          mode: 'TRUE_FALSE',
+          difficulty: opts.difficulty,
+          questionCount: Math.max(10, opts.questionCount),
+          noteId: opts.noteId,
+          focus: opts.focus,
+        },
+        { skipAccessCheck: true },
+      );
+      const list = Array.isArray(res?.statements) ? res.statements : [];
+      return list.slice(0, opts.questionCount).map((st: any, idx: number) => ({
+        id: st.id || `tf-${idx + 1}`,
+        question: st.statement,
+        options: ['True', 'False'],
+        correctIndex: st.isTrue ? 0 : 1,
+        explanation: st.explanation,
+        category: st.category || 'True / False',
+      }));
+    }
+
+    return this.gamesService.generateBattleQuestions(
+      opts.noteId,
+      undefined,
+      opts.questionCount,
+      userId,
+      { difficulty: opts.difficulty, focus: opts.focus },
+    );
+  }
+
   /**
    * Host initializes a 1v1 duel room
    */
@@ -123,6 +229,12 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       avatarUrl?: string;
       noteId?: string;
       roomPin?: string;
+      gameType?: BattleGameType;
+      focus?: string;
+      difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
+      questionCount?: number;
+      secondsPerQuestion?: number;
+      mathTopics?: string[];
     },
   ) {
     if (!(await this.allowed(client, payload?.userId))) return;
@@ -131,6 +243,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       payload.userName,
       payload.avatarUrl,
     );
+    const opts = this.normalizeBattleOpts(payload);
     let pin = payload.roomPin || 'SPK-' + Math.floor(1000 + Math.random() * 9000);
     pin = pin.trim().toUpperCase();
 
@@ -145,6 +258,10 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       hostAvatar: resolvedUser.avatarUrl,
       hostScore: 0,
       opponentScore: 0,
+      gameType: opts.gameType,
+      durationPerQuestion: opts.secondsPerQuestion,
+      difficulty: opts.difficulty,
+      focus: opts.focus,
       questions: [],
       preparing: true,
       currentQuestionIndex: 0,
@@ -156,8 +273,11 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     client.emit('battle:hosted', {
       success: true,
       roomPin: pin,
-      totalQuestions: 5,
-      questionDurationSeconds: 15,
+      gameType: room.gameType,
+      focus: room.focus,
+      difficulty: room.difficulty,
+      totalQuestions: opts.questionCount,
+      questionDurationSeconds: room.durationPerQuestion,
       host: {
         userId: room.hostUserId,
         userName: room.hostName,
@@ -167,7 +287,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
 
     let questions: BattleQuestion[] = [];
     try {
-      questions = await this.gamesService.generateBattleQuestions(payload.noteId, undefined, 5, payload.userId);
+      questions = await this.prepareBattleQuestions(payload.userId, opts);
     } catch {
       questions = [];
     }
@@ -191,6 +311,9 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     if (!room || room.preparing || !room.opponentSocketId) return;
     this.server.to(`battle:${pin}`).emit('battle:ready', {
       roomPin: pin,
+      gameType: room.gameType,
+      focus: room.focus,
+      difficulty: room.difficulty,
       host: {
         userId: room.hostUserId,
         userName: room.hostName,
@@ -204,7 +327,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
         score: room.opponentScore,
       },
       totalQuestions: room.questions.length,
-      durationPerQuestion: 15,
+      durationPerQuestion: room.durationPerQuestion,
     });
     this.startBattleCountdown(pin);
   }
@@ -275,6 +398,13 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       userId: string;
       userName: string;
       avatarUrl?: string;
+      noteId?: string;
+      gameType?: BattleGameType;
+      focus?: string;
+      difficulty?: 'EASY' | 'MEDIUM' | 'HARD';
+      questionCount?: number;
+      secondsPerQuestion?: number;
+      mathTopics?: string[];
     },
   ) {
     if (!(await this.allowed(client, payload?.userId))) return;
@@ -283,6 +413,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       payload.userName,
       payload.avatarUrl,
     );
+    const opts = this.normalizeBattleOpts(payload);
 
     // Check if there is an existing human player in queue
     const opponentInQueue = this.matchmakingQueue.find(
@@ -297,7 +428,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       );
 
       const pin = 'SPK-' + Math.floor(1000 + Math.random() * 9000);
-      const questions = await this.gamesService.generateBattleQuestions(undefined, undefined, 5, payload.userId);
+      const questions = await this.prepareBattleQuestions(payload.userId, opts);
 
       const room: ActiveBattleRoom = {
         matchId: 'quick-' + Date.now(),
@@ -312,6 +443,10 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
         opponentName: resolvedUser.fullName || 'Challenger',
         opponentAvatar: resolvedUser.avatarUrl,
         opponentScore: 0,
+        gameType: opts.gameType,
+        durationPerQuestion: opts.secondsPerQuestion,
+        difficulty: opts.difficulty,
+        focus: opts.focus,
         questions,
         currentQuestionIndex: 0,
       };
@@ -323,6 +458,9 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       this.server.to(`battle:${pin}`).emit('battle:ready', {
         roomPin: pin,
         isQuickMatch: true,
+        gameType: room.gameType,
+        focus: room.focus,
+        difficulty: room.difficulty,
         host: {
           userId: room.hostUserId,
           userName: room.hostName,
@@ -336,7 +474,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
           score: 0,
         },
         totalQuestions: questions.length,
-        durationPerQuestion: 15,
+        durationPerQuestion: room.durationPerQuestion,
       });
 
       this.startBattleCountdown(pin);
@@ -358,7 +496,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
 
         // Spawn simulated AI Scholar opponent
         const pin = 'SPK-' + Math.floor(1000 + Math.random() * 9000);
-        const questions = await this.gamesService.generateBattleQuestions(undefined, undefined, 5, payload.userId);
+        const questions = await this.prepareBattleQuestions(payload.userId, opts);
 
         const room: ActiveBattleRoom = {
           matchId: 'ai-duel-' + Date.now(),
@@ -374,6 +512,10 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
           opponentAvatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100',
           opponentScore: 0,
           isAiOpponent: true,
+          gameType: opts.gameType,
+          durationPerQuestion: opts.secondsPerQuestion,
+          difficulty: opts.difficulty,
+          focus: opts.focus,
           questions,
           currentQuestionIndex: 0,
         };
@@ -385,6 +527,9 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
           roomPin: pin,
           isQuickMatch: true,
           isAiMatch: true,
+          gameType: room.gameType,
+          focus: room.focus,
+          difficulty: room.difficulty,
           host: {
             userId: room.hostUserId,
             userName: room.hostName,
@@ -398,7 +543,7 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
             score: 0,
           },
           totalQuestions: questions.length,
-          durationPerQuestion: 15,
+          durationPerQuestion: room.durationPerQuestion,
         });
 
         this.startBattleCountdown(pin);
@@ -524,11 +669,14 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     room.hostAnswer = undefined;
     room.opponentAnswer = undefined;
 
+    const durationSec = room.durationPerQuestion || 15;
+
     // Send question without revealing correctIndex
     this.server.to(`battle:${pin}`).emit('battle:question', {
       questionIndex: room.currentQuestionIndex,
       totalQuestions: room.questions.length,
-      durationSeconds: 15,
+      durationSeconds: durationSec,
+      gameType: room.gameType,
       question: {
         id: q.id,
         question: q.question,
@@ -541,14 +689,16 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
 
     // Simulate AI opponent answering if applicable
     if (room.isAiOpponent) {
-      const aiDelay = Math.floor(Math.random() * 6000) + 4000; // 4s - 10s
+      const maxDelay = Math.max(2500, Math.min(9000, (durationSec - 2) * 1000));
+      const aiDelay = Math.floor(Math.random() * maxDelay) + 2000;
       room.aiAnswerTimer = setTimeout(() => {
         const isAiCorrect = Math.random() < 0.8; // 80% accuracy
+        const optionCount = Math.max(2, q.options.length || 4);
         const chosenOption = isAiCorrect
           ? q.correctIndex
-          : (q.correctIndex + 1) % 4;
+          : (q.correctIndex + 1) % optionCount;
 
-        const timeRem = Math.max(1, Math.round(15 - aiDelay / 1000));
+        const timeRem = Math.max(1, Math.round(durationSec - aiDelay / 1000));
         const aiScore = isAiCorrect ? 100 + timeRem * 6 : 0;
 
         room.opponentAnswer = {
@@ -569,10 +719,10 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       }, aiDelay);
     }
 
-    // 15-second round expiration timer
+    // Round expiration timer
     room.roundTimer = setTimeout(() => {
       this.resolveRound(pin);
-    }, 16000);
+    }, (durationSec + 1) * 1000);
   }
 
   private resolveRound(pin: string) {
@@ -611,8 +761,8 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
     const winnerId = isTie
       ? null
       : room.hostScore > room.opponentScore
-      ? room.hostUserId
-      : room.opponentUserId;
+        ? room.hostUserId
+        : room.opponentUserId;
 
     // Record battle in database and calculate XP
     let summary: any = null;
@@ -624,10 +774,20 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
         winnerId || undefined,
       );
     } catch {
-      summary = {
-        hostXpAwarded: isTie ? 40 : winnerId === room.hostUserId ? 60 : 25,
-        opponentXpAwarded: isTie ? 40 : winnerId === room.opponentUserId ? 60 : 25,
-      };
+      summary = await this.gamesService
+        .recordSocketBattleResult({
+          roomPin: pin,
+          hostUserId: room.hostUserId,
+          opponentUserId: room.opponentUserId,
+          isAiOpponent: room.isAiOpponent,
+          hostScore: room.hostScore,
+          opponentScore: room.opponentScore,
+          winnerId: winnerId || null,
+        })
+        .catch(() => ({
+          hostXpAwarded: isTie ? 40 : winnerId === room.hostUserId ? 60 : 25,
+          opponentXpAwarded: isTie ? 40 : winnerId === room.opponentUserId ? 60 : 25,
+        }));
     }
 
     this.server.to(`battle:${pin}`).emit('battle:completed', {
@@ -652,8 +812,8 @@ export class QuizBattleGateway implements OnGatewayConnection, OnGatewayDisconne
       summary: isTie
         ? 'A brilliant academic stalemate! Both scholars proved their mettle.'
         : winnerId === room.hostUserId
-        ? `${room.hostName} emerged victorious in this fierce scholarly duel!`
-        : `${room.opponentName} claimed the victor’s laurels!`,
+          ? `${room.hostName} emerged victorious in this fierce scholarly duel!`
+          : `${room.opponentName} claimed the victor’s laurels!`,
     });
 
     this.activeRooms.delete(pin);

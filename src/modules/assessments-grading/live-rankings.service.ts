@@ -57,6 +57,13 @@ export interface LiveRankingRow {
   rating: number;
   letterGrade: string;
   bestSubject: { courseCode: string; name: string; score: number } | null;
+  subjectScores?: Array<{
+    subjectId: string;
+    courseCode: string;
+    name: string;
+    score: number;
+    letterGrade: string;
+  }>;
   latestUpdatedAt: string | null;
   isMe: boolean;
 }
@@ -1430,14 +1437,24 @@ export class LiveRankingsService {
     let latestTs = 0;
     let bestSubject: { courseCode: string; name: string; score: number } | null =
       null;
+    const subjectScores: NonNullable<LiveRankingRow['subjectScores']> = [];
 
     for (const g of params.stuGrades) {
       const score = Number(g.totalScore) || 0;
+      const roundedScore = Math.round(score * 100) / 100;
       const gp = Number(g.gradePoint) || 0;
       const units = Math.max(1, Number(g.subject?.creditUnits) || 1);
       totalPoints += score;
       weightedQuality += gp * units;
       totalUnits += units;
+
+      subjectScores.push({
+        subjectId: g.subject?.id || '',
+        courseCode: g.subject?.courseCode || 'SUBJ',
+        name: g.subject?.name || 'Subject',
+        score: roundedScore,
+        letterGrade: g.letterGrade || 'F',
+      });
 
       const ts = new Date(g.updatedAt).getTime();
       if (ts > latestTs) latestTs = ts;
@@ -1446,10 +1463,12 @@ export class LiveRankingsService {
         bestSubject = {
           courseCode: g.subject?.courseCode || 'SUBJ',
           name: g.subject?.name || 'Subject',
-          score: Math.round(score * 100) / 100,
+          score: roundedScore,
         };
       }
     }
+
+    subjectScores.sort((a, b) => a.courseCode.localeCompare(b.courseCode));
 
     const averageScore =
       gradedSubjectsCount > 0
@@ -1531,6 +1550,7 @@ export class LiveRankingsService {
       rating,
       letterGrade: band?.grade ?? '—',
       bestSubject,
+      subjectScores,
       latestUpdatedAt: latestTs > 0 ? new Date(latestTs).toISOString() : null,
       isMe: false,
     };
@@ -1563,6 +1583,7 @@ export class LiveRankingsService {
           rating: 0,
           letterGrade: '—',
           bestSubject: null,
+          subjectScores: [],
           latestUpdatedAt: null,
         };
       }
@@ -1587,6 +1608,15 @@ export class LiveRankingsService {
           name: subj.name,
           score,
         },
+        subjectScores: [
+          {
+            subjectId: subj.id,
+            courseCode: subj.courseCode,
+            name: subj.name,
+            score,
+            letterGrade: g.letterGrade || 'F',
+          },
+        ],
         latestUpdatedAt: new Date(g.updatedAt).toISOString(),
       };
     });

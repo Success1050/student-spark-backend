@@ -16,6 +16,22 @@ import { AuditLogService } from '../audit-log/audit-log.service.js';
 import { EmailNotificationProvider } from '../notifications/providers/email-notification.provider.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 
+const ALLOWED_APPLICATION_ROLES = [
+  'STUDENT',
+  'TEACHER',
+  'CLEANER',
+  'NON_TEACHING',
+] as const;
+
+type AllowedApplicationRole = (typeof ALLOWED_APPLICATION_ROLES)[number];
+
+const ROLE_DISPLAY_LABEL: Record<AllowedApplicationRole, string> = {
+  STUDENT: 'Student Admission',
+  TEACHER: 'Teacher / Educator Application',
+  CLEANER: 'Cleaner / Sanitation Application',
+  NON_TEACHING: 'Non-Teaching / Support Staff Application',
+};
+
 @Injectable()
 export class AdmissionsDirectoryService {
   constructor(
@@ -23,7 +39,7 @@ export class AdmissionsDirectoryService {
     private readonly notifications: NotificationsService,
     private readonly emailProvider: EmailNotificationProvider,
     private readonly auditLog: AuditLogService,
-  ) {}
+  ) { }
 
   private async resolveCaller(userId: string) {
     if (!userId) throw new UnauthorizedException('Authentication required');
@@ -80,7 +96,7 @@ export class AdmissionsDirectoryService {
     if (query.institutionType && query.institutionType !== 'ALL') {
       where.institutionType = query.institutionType;
     }
-    if (query.admissionsOpenOnly === 'true') {
+    if (query.admissionsOpenOnly !== 'false') {
       where.admissionsOpen = true;
     }
     if (query.stateOrRegion?.trim()) {
@@ -130,6 +146,8 @@ export class AdmissionsDirectoryService {
           contactPhone: true,
           websiteUrl: true,
           admissionsOpen: true,
+          admissionsOpenRoles: true,
+          admissionsHiringNote: true,
           admissionsSessionLabel: true,
           admissionsRequirements: true,
           admissionsFeeNaira: true,
@@ -178,6 +196,8 @@ export class AdmissionsDirectoryService {
         contactPhone: true,
         websiteUrl: true,
         admissionsOpen: true,
+        admissionsOpenRoles: true,
+        admissionsHiringNote: true,
         admissionsSessionLabel: true,
         admissionsRequirements: true,
         admissionsFeeNaira: true,
@@ -236,6 +256,8 @@ export class AdmissionsDirectoryService {
       contactEmail?: string;
       contactPhone?: string;
       admissionsOpen?: boolean;
+      admissionsOpenRoles?: string[];
+      admissionsHiringNote?: string;
       admissionsSessionLabel?: string;
       admissionsRequirements?: string;
       admissionsFeeNaira?: number;
@@ -268,10 +290,10 @@ export class AdmissionsDirectoryService {
           : {}),
         ...(dto.galleryImages !== undefined
           ? {
-              galleryImages: Array.isArray(dto.galleryImages)
-                ? dto.galleryImages.map((u) => String(u).trim()).filter(Boolean)
-                : [],
-            }
+            galleryImages: Array.isArray(dto.galleryImages)
+              ? dto.galleryImages.map((u) => String(u).trim()).filter(Boolean)
+              : [],
+          }
           : {}),
         ...(dto.websiteUrl !== undefined
           ? { websiteUrl: dto.websiteUrl?.trim() || null }
@@ -289,6 +311,27 @@ export class AdmissionsDirectoryService {
         ...(dto.admissionsOpen !== undefined
           ? { admissionsOpen: Boolean(dto.admissionsOpen) }
           : {}),
+        ...(dto.admissionsOpenRoles !== undefined
+          ? {
+            admissionsOpenRoles: (() => {
+              const cleaned = Array.isArray(dto.admissionsOpenRoles)
+                ? Array.from(
+                  new Set(
+                    dto.admissionsOpenRoles
+                      .map((r) => String(r).trim().toUpperCase())
+                      .filter((r): r is AllowedApplicationRole =>
+                        (ALLOWED_APPLICATION_ROLES as readonly string[]).includes(r),
+                      ),
+                  ),
+                )
+                : [];
+              return cleaned.length > 0 ? cleaned : ['STUDENT'];
+            })(),
+          }
+          : {}),
+        ...(dto.admissionsHiringNote !== undefined
+          ? { admissionsHiringNote: dto.admissionsHiringNote?.trim() || null }
+          : {}),
         ...(dto.admissionsSessionLabel !== undefined
           ? { admissionsSessionLabel: dto.admissionsSessionLabel?.trim() || null }
           : {}),
@@ -300,20 +343,20 @@ export class AdmissionsDirectoryService {
           : {}),
         ...(dto.admissionsDeadlineAt !== undefined
           ? {
-              admissionsDeadlineAt: dto.admissionsDeadlineAt
-                ? new Date(dto.admissionsDeadlineAt)
-                : null,
-            }
+            admissionsDeadlineAt: dto.admissionsDeadlineAt
+              ? new Date(dto.admissionsDeadlineAt)
+              : null,
+          }
           : {}),
         ...(dto.tuitionRangeLabel !== undefined
           ? { tuitionRangeLabel: dto.tuitionRangeLabel?.trim() || null }
           : {}),
         ...(dto.facilitiesList !== undefined
           ? {
-              facilitiesList: Array.isArray(dto.facilitiesList)
-                ? dto.facilitiesList.map((f) => String(f).trim()).filter(Boolean)
-                : [],
-            }
+            facilitiesList: Array.isArray(dto.facilitiesList)
+              ? dto.facilitiesList.map((f) => String(f).trim()).filter(Boolean)
+              : [],
+          }
           : {}),
       },
     });
@@ -342,12 +385,19 @@ export class AdmissionsDirectoryService {
       applicantFullName: string;
       applicantEmail: string;
       applicantPhone: string;
+      applicantRole?: string;
       dateOfBirth?: string;
       gender?: string;
-      applyingForClassOrLevel: string;
+      applyingForClassOrLevel?: string;
       preferredDepartment?: string;
       previousSchoolName?: string;
       academicSummaryOrGrades?: string;
+      homeAddress?: string;
+      subjectsOrSpecialty?: string;
+      yearsOfExperience?: string;
+      qualificationOrExperience?: string;
+      guarantorName?: string;
+      guarantorPhone?: string;
       guardianName?: string;
       guardianPhone?: string;
       guardianEmail?: string;
@@ -356,23 +406,81 @@ export class AdmissionsDirectoryService {
     },
   ) {
     const caller = await this.resolveCaller(userId);
+    if (caller.schoolId && caller.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        'Only independent users not currently enrolled in a partner school can submit applications through the Schools Directory.',
+      );
+    }
+
     const school = await this.prisma.school.findUnique({
       where: { id: schoolId },
     });
     if (!school || !school.isActive) {
       throw new NotFoundException('Institution not found');
     }
+    if (!school.admissionsOpen) {
+      throw new BadRequestException(
+        'This institution has not opened online admissions or intake applications yet.',
+      );
+    }
+
+    const rawRole = String(dto.applicantRole || 'STUDENT').trim().toUpperCase();
+    if (!(ALLOWED_APPLICATION_ROLES as readonly string[]).includes(rawRole)) {
+      throw new BadRequestException(
+        `Invalid applicant role "${rawRole}". Allowed roles: ${ALLOWED_APPLICATION_ROLES.join(', ')}.`,
+      );
+    }
+    const role = rawRole as AllowedApplicationRole;
+
+    const openRoles =
+      Array.isArray(school.admissionsOpenRoles) && school.admissionsOpenRoles.length > 0
+        ? school.admissionsOpenRoles.map((r) => String(r).trim().toUpperCase())
+        : ['STUDENT'];
+    if (!openRoles.includes(role)) {
+      throw new BadRequestException(
+        `${school.name} is not currently accepting ${ROLE_DISPLAY_LABEL[role]}s. Open categories: ${openRoles.join(', ')}.`,
+      );
+    }
 
     if (
       !dto.applicantFullName?.trim() ||
       !dto.applicantEmail?.trim() ||
-      !dto.applicantPhone?.trim() ||
-      !dto.applyingForClassOrLevel?.trim()
+      !dto.applicantPhone?.trim()
     ) {
       throw new BadRequestException(
-        'Full name, email, phone number, and target class/level are required.',
+        'Full name, email address, and phone number are required.',
       );
     }
+
+    if (role === 'STUDENT' && !dto.applyingForClassOrLevel?.trim()) {
+      throw new BadRequestException(
+        'Applying class or level is required for student admissions.',
+      );
+    }
+    if (
+      role === 'TEACHER' &&
+      (!dto.subjectsOrSpecialty?.trim() || !dto.qualificationOrExperience?.trim())
+    ) {
+      throw new BadRequestException(
+        'Subjects/courses taught and qualification are required for teacher applications.',
+      );
+    }
+    if (
+      (role === 'CLEANER' || role === 'NON_TEACHING') &&
+      (!dto.homeAddress?.trim() || !dto.guarantorName?.trim() || !dto.guarantorPhone?.trim())
+    ) {
+      throw new BadRequestException(
+        'Home address, guarantor name, and guarantor phone are required for cleaner / support staff applications.',
+      );
+    }
+
+    const resolvedApplyingLevel =
+      dto.applyingForClassOrLevel?.trim() ||
+      (role === 'TEACHER'
+        ? 'Teaching Staff'
+        : role === 'CLEANER'
+          ? 'Cleaner / Sanitation'
+          : 'Non-Teaching / Support Staff');
 
     const applicationNumber = this.generateApplicationNumber();
 
@@ -385,12 +493,19 @@ export class AdmissionsDirectoryService {
         applicantFullName: dto.applicantFullName.trim(),
         applicantEmail: dto.applicantEmail.trim().toLowerCase(),
         applicantPhone: dto.applicantPhone.trim(),
+        applicantRole: role,
         dateOfBirth: dto.dateOfBirth?.trim() || null,
         gender: dto.gender?.trim() || null,
-        applyingForClassOrLevel: dto.applyingForClassOrLevel.trim(),
+        applyingForClassOrLevel: resolvedApplyingLevel,
         preferredDepartment: dto.preferredDepartment?.trim() || null,
         previousSchoolName: dto.previousSchoolName?.trim() || null,
         academicSummaryOrGrades: dto.academicSummaryOrGrades?.trim() || null,
+        homeAddress: dto.homeAddress?.trim() || null,
+        subjectsOrSpecialty: dto.subjectsOrSpecialty?.trim() || null,
+        yearsOfExperience: dto.yearsOfExperience?.trim() || null,
+        qualificationOrExperience: dto.qualificationOrExperience?.trim() || null,
+        guarantorName: dto.guarantorName?.trim() || null,
+        guarantorPhone: dto.guarantorPhone?.trim() || null,
         guardianName: dto.guardianName?.trim() || null,
         guardianPhone: dto.guardianPhone?.trim() || null,
         guardianEmail: dto.guardianEmail?.trim() || null,
@@ -429,12 +544,14 @@ export class AdmissionsDirectoryService {
       select: { userId: true },
     });
 
+    const roleLabel = ROLE_DISPLAY_LABEL[role];
+
     for (const adm of admins) {
       void this.notifications.dispatchNotification({
         userId: adm.userId,
         schoolId: school.id,
-        title: `🎓 New Admission Application (${applicationNumber})`,
-        body: `${application.applicantFullName} applied for ${application.applyingForClassOrLevel}.`,
+        title: `🎓 New ${roleLabel} (${applicationNumber})`,
+        body: `${application.applicantFullName} applied as ${role} (${application.applyingForClassOrLevel}).`,
         category: 'SCHOOL',
         deepLink: '/schoolAdmin/parentCirculars?tab=admissions',
         channels: { inApp: true, push: true, email: true },
@@ -445,8 +562,8 @@ export class AdmissionsDirectoryService {
     void this.notifications.dispatchNotification({
       userId: caller.userId,
       schoolId: school.id,
-      title: `✅ Application Submitted to ${school.name}`,
-      body: `Your admission application (${applicationNumber}) for ${application.applyingForClassOrLevel} has been received.`,
+      title: `✅ ${roleLabel} Submitted to ${school.name}`,
+      body: `Your ${roleLabel.toLowerCase()} (${applicationNumber}) for ${application.applyingForClassOrLevel} has been received.`,
       category: 'SCHOOL',
       deepLink: '/schoolsDirectory?tab=applications',
       channels: { inApp: true, push: true, email: true },
@@ -455,7 +572,7 @@ export class AdmissionsDirectoryService {
     return {
       success: true,
       application,
-      message: `Admission application (${applicationNumber}) submitted to ${school.name}!`,
+      message: `${roleLabel} (${applicationNumber}) submitted to ${school.name}!`,
     };
   }
 

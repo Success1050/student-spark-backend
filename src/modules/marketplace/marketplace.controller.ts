@@ -5,6 +5,7 @@ import {
   Param,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import { MarketplaceService } from './marketplace.service.js';
 import {
@@ -67,6 +68,19 @@ export class MarketplaceController {
     @UserId() userId: string,
   ) {
     return this.marketplaceService.getReaderAccess(userId, id);
+  }
+
+  @Get('items/:id/reader-file')
+  async streamReaderFile(
+    @Param('id') id: string,
+    @UserId() userId: string,
+    @Res() res: any,
+  ) {
+    const file = await this.marketplaceService.getReaderFileBuffer(userId, id);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${file.fileName}"`);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(file.buffer);
   }
 
   @Post('items/:id/download')

@@ -901,6 +901,61 @@ export class MarketplaceService {
   }
 
   /**
+   * Streams the decrypted/accessible PDF bytes for the authorized reader modal
+   * so browsers render it inline without Cloudinary raw Content-Disposition/401 blocks.
+   */
+  async getReaderFileBuffer(userId: string, itemId: string): Promise<{
+    buffer: Buffer;
+    contentType: string;
+    fileName: string;
+  }> {
+    const item = await this.prisma.marketplaceItem.findUnique({
+      where: { id: itemId },
+      include: {
+        purchases: {
+          where: { buyerId: userId || '__NONE__' },
+          select: { id: true },
+        },
+      },
+    });
+
+    if (!item || item.status === MarketplaceItemStatus.REMOVED) {
+      throw new NotFoundException(`Book with ID ${itemId} not found`);
+    }
+
+    const isAuthor = item.sellerId === userId;
+    const isFree = item.isFree || item.priceKobo === 0;
+    const hasPurchased = Boolean(item.purchases && item.purchases.length > 0);
+    if (!isAuthor && !isFree && !hasPurchased) {
+      throw new BadRequestException(
+        `Purchase required to view "${item.title}". Price: ₦${item.priceKobo / 100}`,
+      );
+    }
+
+    const accessibleUrl = item.encryptedFileUrl?.startsWith('http')
+      ? this.storage.getAccessiblePdfUrl(item.encryptedFileUrl) || item.encryptedFileUrl
+      : null;
+    if (!accessibleUrl) {
+      throw new NotFoundException('No attached PDF file for this item');
+    }
+
+    const resp = await axios.get<ArrayBuffer>(accessibleUrl, {
+      responseType: 'arraybuffer',
+      timeout: 30_000,
+    });
+    const safeTitle = (item.title || 'document').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const respType = String(resp.headers?.['content-type'] || '');
+    const contentType =
+      respType && respType !== 'application/octet-stream' ? respType : 'application/pdf';
+
+    return {
+      buffer: Buffer.from(resp.data),
+      contentType,
+      fileName: safeTitle.endsWith('.pdf') ? safeTitle : `${safeTitle}.pdf`,
+    };
+  }
+
+  /**
    * Records a book read / download.
    */
   async recordDownload(itemId: string) {

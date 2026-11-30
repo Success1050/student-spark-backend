@@ -388,6 +388,8 @@ model School {
   admissionsDeadlineAt               DateTime?
   tuitionRangeLabel                  String?
   facilitiesList                     String[]                 @default([])
+  admissionsOpenRoles                String[]                 @default(["STUDENT"])
+  admissionsHiringNote               String?                  @db.Text
 
   academicUnits             AcademicUnit[]
   departments               Department[]
@@ -618,6 +620,7 @@ model SchoolSubject {
   creditUnits              Int?
   minAttendancePercent     Float                     @default(75.0)
   notes                    Note[]
+  schemesOfWork            TeacherSchemeOfWork[]
   quizzes                  Quiz[]
   attendanceSessions       AttendanceSession[]
   assessmentConfig         AssessmentConfig?
@@ -715,6 +718,7 @@ model User {
   usageTracking                 UsageTracking[]
   userCourses                   UserCourse[]
   notes                         Note[]
+  schemesOfWork                 TeacherSchemeOfWork[]
   quizzes                       Quiz[]
   pastQuestions                 PastQuestion[]
   practiceQuestionSets          PracticeQuestionSet[]
@@ -1227,6 +1231,25 @@ model Note {
   @@index([schoolId, classId])
   @@index([processingStatus])
   @@map("notes")
+}
+
+model TeacherSchemeOfWork {
+  id         String        @id @default(uuid())
+  userId     String
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schoolId   String?
+  subjectId  String
+  subject    SchoolSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  termLabel  String        @default("First Term")
+  title      String
+  weeksJson  Json          @default("[]")
+  rawText    String?       @db.Text
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  @@index([userId])
+  @@index([subjectId])
+  @@map("teacher_schemes_of_work")
 }
 
 enum NoteProcessingStatus {
@@ -3059,19 +3082,26 @@ model AdmissionApplication {
   applicantUserId         String?
   applicantUser           User?                      @relation("UserAdmissionApplications", fields: [applicantUserId], references: [id], onDelete: SetNull)
   sourceAdId              String?
-  applicantFullName       String
-  applicantEmail          String
-  applicantPhone          String
-  dateOfBirth             String?
-  gender                  String?
-  applyingForClassOrLevel String
-  preferredDepartment     String?
-  previousSchoolName      String?
-  academicSummaryOrGrades String?                    @db.Text
-  guardianName            String?
-  guardianPhone           String?
-  guardianEmail           String?
-  statementOfInterest     String?                    @db.Text
+  applicantFullName         String
+  applicantEmail            String
+  applicantPhone            String
+  applicantRole             String                     @default("STUDENT")
+  dateOfBirth               String?
+  gender                    String?
+  applyingForClassOrLevel   String
+  preferredDepartment       String?
+  previousSchoolName        String?
+  academicSummaryOrGrades   String?                    @db.Text
+  homeAddress               String?
+  subjectsOrSpecialty       String?
+  yearsOfExperience         String?
+  qualificationOrExperience String?                    @db.Text
+  guarantorName             String?
+  guarantorPhone            String?
+  guardianName              String?
+  guardianPhone             String?
+  guardianEmail             String?
+  statementOfInterest       String?                    @db.Text
   documentUrls            String[]                   @default([])
   status                  AdmissionApplicationStatus @default(SUBMITTED)
   adminDecisionNotes      String?                    @db.Text
