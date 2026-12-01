@@ -59,21 +59,24 @@ export class OpportunityPasteService {
     try {
       const raw = await this.openAi.chatCompletion({
         taskType: 'RESEARCH',
-        temperature: 0.1,
-        maxTokens: 3500,
+        temperature: 0.15,
+        maxTokens: 4500,
         systemPrompt: `You turn pasted posts (copied from WhatsApp/Telegram channels, emails or websites) into structured opportunities for StudentSpark, a Nigerian education app for students and graduates.
 The text may contain ONE or SEVERAL separate posts. Split them. Ignore greetings, channel ads, "join our channel" lines, emojis-only lines and forwarded-message noise.
 Never invent facts: if something is not in the post, leave it empty. Today is ${today}.
+IMPORTANT FOR FULL DETAILS:
+- You may lightly polish or reword sentences for clarity, but NEVER strip, summarize away, or shrink the substance. Preserve EVERY responsibility, requirement, job type, qualification, location, compensation detail, and application instruction from the original post.
+- Format fullContent as clean plain text (no markdown **bold** or ### headings) using clear section headings ending with a colon (e.g. "About the Role:", "Job Type:", "Key Responsibilities:", "Requirements:", "Benefits:", "How to Apply:") and "- " bullet lines for lists.
 For each post return:
 - category: one of ${CATEGORIES.join(', ')} (jobs/internships/graduate trainee = JOB_VACANCY)
-- title: short role or opportunity title, e.g. "Graduate Trainee — Access Bank"
+- title: short role or opportunity title, e.g. "Frontend Developer" or "Graduate Trainee — Access Bank"
 - organizationName, locationOrCountry, benefitOrSalary (only if stated)
-- summary: 1-2 plain sentences
-- fullContent: the cleaned post (keep requirements, responsibilities, how to apply), plain text with line breaks
-- eligibilitySummary: who can apply (degree, class of degree, age, NYSC, experience)
+- summary: 2-3 clear plain sentences giving a helpful overview of the role/opportunity
+- fullContent: the COMPLETE, polished post preserving all sections, responsibilities, requirements, job type, location, and how to apply in clean plain text with line breaks
+- eligibilitySummary: who can apply (degree, class of degree, age, NYSC, experience, portfolio requirements)
 - tags: up to 5 short tags
-- applyUrl: the application/website link exactly as written; if there is no link but an application email, "mailto:<email>"; else ""
-- howToApply: one line (e.g. "Send CV to hr@x.com with subject 'Graduate Trainee'")
+- applyUrl: the application/website link exactly as written; if there is no website link but an application email is mentioned anywhere in the post, return "mailto:<email>"; else ""
+- howToApply: clear application instructions including email/link and required subject line if stated
 - deadlineAt: YYYY-MM-DD if a closing date is stated, else null
 - scamFlags: list concrete red flags (asks for money/"processing fee", personal account numbers, unrealistic pay, only a WhatsApp number, no company name). Empty list if none.
 Return ONLY JSON: {"posts":[{...}]}`,
@@ -98,9 +101,26 @@ Return ONLY JSON: {"posts":[{...}]}`,
       const category = (CATEGORIES as readonly string[]).includes(String(p?.category))
         ? (p.category as OpportunityCategory)
         : fallbackCategory;
+      const howToApply = str(p?.howToApply, 500);
       let applyUrl = str(p?.applyUrl, 500);
-      if (applyUrl && !/^(https?:\/\/|mailto:)/i.test(applyUrl)) {
-        applyUrl = /^[\w.+-]+@[\w-]+\.[\w.]+$/.test(applyUrl) ? `mailto:${applyUrl}` : `https://${applyUrl}`;
+      const emailRegex = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+      if (!applyUrl) {
+        const extractedEmail =
+          howToApply.match(emailRegex)?.[0] ||
+          fullContent.match(emailRegex)?.[0];
+        if (extractedEmail) {
+          applyUrl = `mailto:${extractedEmail}`;
+        }
+      } else if (!/^(https?:\/\/|mailto:)/i.test(applyUrl)) {
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(applyUrl)) {
+          applyUrl = `mailto:${applyUrl}`;
+        } else if (/^[\w.-]+\.[a-z]{2,}(\/\S*)?$/i.test(applyUrl)) {
+          applyUrl = `https://${applyUrl}`;
+        } else {
+          const emailInField = applyUrl.match(emailRegex)?.[0];
+          const urlInField = applyUrl.match(/https?:\/\/\S+/i)?.[0];
+          applyUrl = urlInField || (emailInField ? `mailto:${emailInField}` : '');
+        }
       }
       let deadlineAt: string | null = null;
       if (typeof p?.deadlineAt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.deadlineAt)) {
@@ -117,15 +137,15 @@ Return ONLY JSON: {"posts":[{...}]}`,
       drafts.push({
         category,
         title,
-        summary: str(p?.summary, 600) || fullContent.slice(0, 220),
-        fullContent: fullContent || str(p?.summary, 600),
+        summary: str(p?.summary, 800) || fullContent.slice(0, 320),
+        fullContent: fullContent || str(p?.summary, 800),
         organizationName: str(p?.organizationName, 160),
         locationOrCountry: str(p?.locationOrCountry, 120),
         benefitOrSalary: str(p?.benefitOrSalary, 160),
         eligibilitySummary: str(p?.eligibilitySummary, 1200),
         tags: (Array.isArray(p?.tags) ? p.tags : []).map((t: unknown) => str(t, 30)).filter(Boolean).slice(0, 5),
         applyUrl,
-        howToApply: str(p?.howToApply, 300),
+        howToApply,
         deadlineAt,
         scamFlags,
         warnings,

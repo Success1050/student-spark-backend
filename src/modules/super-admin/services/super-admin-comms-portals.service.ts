@@ -93,6 +93,44 @@ export class SuperAdminCommsPortalsService {
     };
   }
 
+  /**
+   * Normalizes an application URL or email (e.g. `hr@x.com` -> `mailto:hr@x.com`,
+   * `example.com/jobs` -> `https://example.com/jobs`) and derives a clean `sourceDomain`.
+   */
+  private normalizeApplyUrlAndSource(rawApplyUrl: string): {
+    applyUrl: string;
+    sourceDomain: string;
+  } {
+    const trimmed = String(rawApplyUrl || '').trim();
+    const emailRegex = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+    let applyUrl = trimmed;
+
+    if (!/^https?:\/\//i.test(applyUrl) && !/^mailto:/i.test(applyUrl)) {
+      const bareEmailMatch = applyUrl.match(/^([^\s@]+@[^\s@]+\.[^\s@]+)$/);
+      if (bareEmailMatch) {
+        applyUrl = `mailto:${bareEmailMatch[1]}`;
+      } else if (emailRegex.test(applyUrl)) {
+        const embedded = applyUrl.match(emailRegex)?.[0];
+        if (embedded) applyUrl = `mailto:${embedded}`;
+      } else if (/^[\w.-]+\.[a-z]{2,}(\/\S*)?$/i.test(applyUrl)) {
+        applyUrl = `https://${applyUrl}`;
+      }
+    }
+
+    let sourceDomain = 'Official Portal';
+    if (/^mailto:/i.test(applyUrl)) {
+      const addr = applyUrl.replace(/^mailto:/i, '').split('?')[0].trim();
+      const domain = addr.split('@')[1]?.trim().toLowerCase();
+      if (domain) sourceDomain = domain;
+    } else if (/^https?:\/\//i.test(applyUrl)) {
+      try {
+        sourceDomain = new URL(applyUrl).hostname.replace(/^www\./, '');
+      } catch {}
+    }
+
+    return { applyUrl, sourceDomain };
+  }
+
   async createManualOpportunity(
     actorId: string,
     dto: {
@@ -121,13 +159,10 @@ export class SuperAdminCommsPortalsService {
       throw new BadRequestException('Title, summary, and applyUrl are required');
     }
 
-    let sourceDomain = 'studentspark.ng';
-    try {
-      sourceDomain = new URL(dto.applyUrl.trim()).hostname.replace(/^www\./, '');
-    } catch {}
+    const { applyUrl, sourceDomain } = this.normalizeApplyUrlAndSource(dto.applyUrl);
 
     const sourceUrlHash = createHash('sha256')
-      .update(`${dto.applyUrl.trim().toLowerCase()}::${Date.now()}`)
+      .update(`${applyUrl.toLowerCase()}::${Date.now()}`)
       .digest('hex');
 
     const publishNow = dto.publishImmediately !== false;
@@ -146,7 +181,7 @@ export class SuperAdminCommsPortalsService {
         benefitOrSalary: dto.benefitOrSalary ? decodeHtmlEntities(dto.benefitOrSalary).trim() : null,
         eligibilitySummary: dto.eligibilitySummary ? decodeHtmlEntities(dto.eligibilitySummary).trim() : null,
         tags: Array.isArray(dto.tags) ? dto.tags.map((t: any) => decodeHtmlEntities(String(t)).trim()) : [],
-        applyUrl: dto.applyUrl.trim(),
+        applyUrl,
         sourceName: decodeHtmlEntities(dto.sourceName?.trim() || 'SuperAdmin Curated'),
         sourceDomain,
         sourceUrlHash,
@@ -201,7 +236,9 @@ export class SuperAdminCommsPortalsService {
         ...(dto.benefitOrSalary !== undefined ? { benefitOrSalary: dto.benefitOrSalary ? decodeHtmlEntities(String(dto.benefitOrSalary)).trim() : null } : {}),
         ...(dto.eligibilitySummary !== undefined ? { eligibilitySummary: dto.eligibilitySummary ? decodeHtmlEntities(String(dto.eligibilitySummary)).trim() : null } : {}),
         ...(dto.tags !== undefined ? { tags: Array.isArray(dto.tags) ? dto.tags.map((t: any) => decodeHtmlEntities(String(t)).trim()) : [] } : {}),
-        ...(dto.applyUrl !== undefined ? { applyUrl: String(dto.applyUrl).trim() } : {}),
+        ...(dto.applyUrl !== undefined
+          ? this.normalizeApplyUrlAndSource(String(dto.applyUrl))
+          : {}),
         ...(dto.imageUrl !== undefined
           ? {
               imageUrl: dto.imageUrl
