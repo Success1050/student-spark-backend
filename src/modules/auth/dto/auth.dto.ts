@@ -30,3 +30,7 @@ export class VerifyLoginOtpDto {
 export class ResendLoginOtpDto {
   tempTicket: string;
 }
+
+export class GoogleExchangeDto {
+  code: string;
+}

@@ -5,10 +5,15 @@ import {
   Get,
   Headers,
   Post,
+  Query,
+  Req,
+  Res,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import {
   FirstLoginChangePasswordDto,
+  GoogleExchangeDto,
   InstitutionLoginDto,
   LoginDto,
   RegisterDto,
@@ -22,6 +27,98 @@ import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 @Controller()
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
+
+  private resolveGoogleCallbackUrl(req: Request): string {
+    const explicit = process.env.GOOGLE_CALLBACK_URL?.trim();
+    if (explicit) return explicit;
+
+    const configuredApi = (
+      process.env.PUBLIC_API_URL ||
+      process.env.API_BASE_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/$/, '');
+    if (configuredApi) {
+      return `${configuredApi}/auth/google/callback`;
+    }
+
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim();
+    const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim();
+    const proto = forwardedProto || req.protocol || 'https';
+    const host = forwardedHost || req.get('host') || 'localhost:8083';
+    return `${proto}://${host}/auth/google/callback`;
+  }
+
+  @Public()
+  @Get('auth/google/status')
+  googleStatus() {
+    return { enabled: this.authService.isGoogleAuthConfigured() };
+  }
+
+  @Public()
+  @Get('auth/google/start')
+  async googleStart(
+    @Query('redirectUri') redirectUri: string,
+    @Query('role') role: string | undefined,
+    @Query('referralCode') referralCode: string | undefined,
+    @Query('mode') mode: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    try {
+      const url = await this.authService.buildGoogleAuthStartUrl({
+        callbackUrl: this.resolveGoogleCallbackUrl(req),
+        redirectUri,
+        role,
+        referralCode,
+        mode,
+      });
+      return res.redirect(302, url);
+    } catch (err: any) {
+      if (redirectUri && this.authService.isAllowedRedirectUri(redirectUri)) {
+        return res.redirect(
+          302,
+          this.authService.appendQueryParams(redirectUri, {
+            error: err?.message || 'Google sign-in is unavailable right now.',
+          }),
+        );
+      }
+      return res.status(400).json({
+        success: false,
+        message: err?.message || 'Google sign-in is unavailable right now.',
+      });
+    }
+  }
+
+  @Public()
+  @Get('auth/google/callback')
+  async googleCallback(
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Query('error') error: string | undefined,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const clientRedirectUrl = await this.authService.handleGoogleOAuthCallback({
+      code,
+      state,
+      error,
+      callbackUrl: this.resolveGoogleCallbackUrl(req),
+    });
+    return res.redirect(302, clientRedirectUrl);
+  }
+
+  @Public()
+  @Post('auth/google/exchange')
+  @AuditAction('USER_GOOGLE_AUTH', 'User')
+  exchangeGoogleCode(@Body() dto: GoogleExchangeDto) {
+    return this.authService.exchangeGoogleCode(dto.code);
+  }
 
   @Public()
   @Post('auth/register')
