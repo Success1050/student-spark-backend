@@ -26,7 +26,7 @@ export const PREMIUM_STUDY_LABELS: Record<PremiumStudyFeature, string> = {
   timed_exam: 'Timed mock exam',
   spark_drill: 'Daily Spark Drill',
   topic_fix: '"Fix it" weak-topic drill',
-  ask_note: 'Ask this note',
+  ask_note: 'AI Tutor & Ask this note',
   study_pack: 'Study pack (flashcards, formula sheet, formats)',
   model_answer: 'Past question model answers',
   pq_scan: 'Scan a past question paper',
@@ -203,11 +203,12 @@ export class PremiumStudyService {
    * Use one premium feature: within the daily allowance it's free; beyond it Spark Credits pay;
    * otherwise 403 PREMIUM_STUDY_LIMIT. Returns a usage id to pass to `rollback` if the action fails.
    */
-  async consume(userId: string, feature: PremiumStudyFeature): Promise<{ usageId: string; creditsSpent: number }> {
+  async consume(userId: string, feature: PremiumStudyFeature): Promise<{ usageId: string; creditsSpent: number; balanceAfter?: number }> {
     if (!userId) throw new ForbiddenException({ code: 'AUTH', message: 'Please sign in.' });
     const [rules, tierInfo] = await Promise.all([this.getRules(), this.tierOf(userId)]);
     const limit = tierInfo.unlimited ? null : this.limitFor(rules[feature], tierInfo.tier);
     let creditsSpent = 0;
+    let balanceAfter: number | undefined;
     if (limit !== null) {
       const used = (await this.usedToday(userId, [feature]))[usageKey(feature)] || 0;
       if (used >= limit) {
@@ -240,13 +241,14 @@ export class PremiumStudyService {
           });
         }
         creditsSpent = paid.spent;
+        balanceAfter = paid.balance;
       }
     }
     const row = await this.prisma.usageTracking.create({
       data: { userId, actionType: usageKey(feature), actionDate: today(), count: 1, creditsSpent },
       select: { id: true },
     });
-    return { usageId: row.id, creditsSpent };
+    return { usageId: row.id, creditsSpent, balanceAfter };
   }
 
   /** The action failed: undo the use and refund any credits. */

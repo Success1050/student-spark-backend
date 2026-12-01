@@ -1,13 +1,16 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { OpenAiService } from './openai.service.js';
 import { PdfParserService } from './pdf-parser.service.js';
 import { DrmWatermarkService } from '../../marketplace/drm/drm-watermark.service.js';
 import { AiTutorChatDto } from '../dto/ai-requests.dto.js';
+import { PremiumStudyService } from '../../learning/premium-study.service.js';
 
 export interface AiTutorResponse {
   answer: string;
   suggestedFollowUps: string[];
+  creditsSpent?: number;
+  creditsBalance?: number;
   referenceContext: {
     type: 'NOTE' | 'BOOK_CHAPTER' | 'CUSTOM';
     title: string;
@@ -25,6 +28,7 @@ export class AiTutorService {
     private readonly openAi: OpenAiService,
     private readonly drmService: DrmWatermarkService,
     private readonly pdfParser: PdfParserService,
+    @Optional() private readonly premium?: PremiumStudyService,
   ) {}
 
   /**
@@ -211,6 +215,11 @@ export class AiTutorService {
       content: dto.question.trim(),
     });
 
+    const usage =
+      dto.userId && this.premium
+        ? await this.premium.consume(dto.userId, 'ask_note')
+        : null;
+
     try {
       const rawContent = await this.openAi.chatMessagesCompletion({
         taskType: 'TUTOR',
@@ -248,6 +257,10 @@ export class AiTutorService {
       return {
         answer,
         suggestedFollowUps,
+        creditsSpent: usage?.creditsSpent ?? 0,
+        ...(typeof usage?.balanceAfter === 'number'
+          ? { creditsBalance: usage.balanceAfter }
+          : {}),
         referenceContext: {
           type: contextType,
           title: contextTitle,
@@ -256,6 +269,9 @@ export class AiTutorService {
         },
       };
     } catch (err: any) {
+      if (usage?.usageId && this.premium) {
+        await this.premium.rollback(usage.usageId).catch(() => undefined);
+      }
       this.logger.error('Failed to generate AI tutor response', err);
       return {
         answer: `I had a temporary hiccup communicating with the AI service (${err?.message || 'Network error'}). Please try again in a moment!`,
@@ -263,6 +279,7 @@ export class AiTutorService {
           'Can you retry explaining this?',
           'What is the core idea of this note?',
         ],
+        creditsSpent: 0,
         referenceContext: {
           type: contextType,
           title: contextTitle,

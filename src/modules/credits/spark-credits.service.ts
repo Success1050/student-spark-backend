@@ -45,7 +45,7 @@ export const CREDIT_ACTION_LABELS: Record<CreditAction, string> = {
   timed_exam: 'Timed mock exam',
   spark_drill: 'Daily Spark Drill',
   topic_fix: '"Fix it" weak-topic drill',
-  ask_note: 'Ask this note (per question)',
+  ask_note: 'AI Tutor & Ask this note (per question)',
   study_pack: 'Study pack: flashcards, formula sheet, formats',
   model_answer: 'Past question model answer',
   pq_scan: 'Scan a past question paper',

@@ -34,8 +34,8 @@ export class UsageTrackingService {
     private readonly credits?: SparkCreditsService,
   ) {}
 
-  /** userId|action -> credits to charge when recordUsage runs (set when over the daily limit). */
-  private readonly pendingCredit = new Map<string, { cost: number; at: number }>();
+  /** userId|action -> FIFO queue of credits to charge when recordUsage runs (set when over the daily limit). */
+  private readonly pendingCredit = new Map<string, Array<{ cost: number; at: number }>>();
 
   /**
    * Daily limit reached: pay with Spark Credits if the user has enough (and auto-use is on),
@@ -50,7 +50,13 @@ export class UsageTrackingService {
   ): Promise<{ creditCost: number }> {
     const cover = this.credits ? await this.credits.canCover(userId, actionType).catch(() => null) : null;
     if (cover?.covered) {
-      this.pendingCredit.set(`${userId}|${actionType}`, { cost: cover.cost, at: Date.now() });
+      const key = `${userId}|${actionType}`;
+      const now = Date.now();
+      const fresh = (this.pendingCredit.get(key) || []).filter(
+        (entry) => now - entry.at < PENDING_CREDIT_MS,
+      );
+      fresh.push({ cost: cover.cost, at: now });
+      this.pendingCredit.set(key, fresh);
       return { creditCost: cover.cost };
     }
     const creditsOn = Boolean(cover?.enabled);
@@ -186,12 +192,40 @@ export class UsageTrackingService {
             actionType === 'past_question_upload') &&
           !indSnap.enabledModules.includes('PQ_PREDICTOR')
         ) {
+          const cover = this.credits
+            ? await this.credits.canCover(userId, actionType).catch(() => null)
+            : null;
+          if (cover?.covered) {
+            const { creditCost } = await this.overLimit(
+              userId,
+              actionType,
+              0,
+              0,
+              indSnap.planName,
+            );
+            return {
+              plan: (indSnap.planCode || userPlan) as 'free' | 'premium' | 'pro',
+              limit: 0,
+              usedToday: 0,
+              paidWithCredits: creditCost,
+            };
+          }
+          const pqMsg =
+            cover && cover.enabled && cover.balance >= cover.cost && !cover.autoUse
+              ? `Past Question Predictor isn't included in your ${indSnap.planName} plan. Turn on "Auto-Use Spark Credits" to continue with ${cover.cost} Spark Credit${cover.cost === 1 ? '' : 's'} (you have ${cover.balance}), or upgrade your plan.`
+              : cover?.enabled
+                ? `Past Question Predictor isn't included in your ${indSnap.planName} plan. Continue with ${cover.cost} Spark Credit${cover.cost === 1 ? '' : 's'} (you have ${cover.balance}) or upgrade your plan.`
+                : `Past Question Predictor is locked on your ${indSnap.planName} plan. Upgrade to Premium Scholar or Unlimited Pro to unlock it.`;
           throw new ForbiddenException({
             code: 'MODULE_LOCKED',
             requiredModules: ['PQ_PREDICTOR'],
             isPlanExpired: Boolean(indSnap.isPlanExpired),
             tierName: indSnap.planName,
-            message: `Past Question Predictor is locked on your ${indSnap.planName} plan. Upgrade to Premium Scholar or Unlimited Pro to unlock it.`,
+            creditCost: cover?.cost ?? null,
+            creditBalance: cover?.balance ?? 0,
+            autoUseCredits: cover?.autoUse ?? true,
+            canBuyCredits: Boolean(cover?.enabled),
+            message: pqMsg,
           });
         }
 
@@ -263,22 +297,27 @@ export class UsageTrackingService {
     // Over the daily limit and verifyQuota approved paying with credits: charge them now.
     let creditsSpent = 0;
     const key = `${userId}|${actionType}`;
-    const pending = this.pendingCredit.get(key);
-    if (pending) {
-      this.pendingCredit.delete(key);
-      if (Date.now() - pending.at < PENDING_CREDIT_MS && this.credits) {
-        const paid = await this.credits.spend(userId, actionType, pending.cost);
-        if (!paid) {
-          // Balance changed since the check (credits spent elsewhere in the meantime).
-          throw new ForbiddenException({
-            code: 'DAILY_LIMIT_REACHED',
-            limitReached: true,
-            canBuyCredits: true,
-            message: "You've reached today's limit and don't have enough Spark Credits left. Top up or upgrade to continue.",
-          });
-        }
-        creditsSpent = paid.spent;
+    const queue = this.pendingCredit.get(key);
+    const now = Date.now();
+    const pending = queue?.find((entry) => now - entry.at < PENDING_CREDIT_MS);
+    if (queue) {
+      const idx = pending ? queue.indexOf(pending) : -1;
+      const remaining = queue.filter((entry, i) => i > idx && now - entry.at < PENDING_CREDIT_MS);
+      if (remaining.length > 0) this.pendingCredit.set(key, remaining);
+      else this.pendingCredit.delete(key);
+    }
+    if (pending && this.credits) {
+      const paid = await this.credits.spend(userId, actionType, pending.cost);
+      if (!paid) {
+        // Balance changed since the check (credits spent elsewhere in the meantime).
+        throw new ForbiddenException({
+          code: 'DAILY_LIMIT_REACHED',
+          limitReached: true,
+          canBuyCredits: true,
+          message: "You've reached today's limit and don't have enough Spark Credits left. Top up or upgrade to continue.",
+        });
       }
+      creditsSpent = paid.spent;
     }
     const created = await this.prisma.usageTracking.create({
       data: {

@@ -141,7 +141,14 @@ Rules: 10-20 flashcards; formulaSheet is [] unless the note has formulas/equatio
 
       await this.prisma.note.update({ where: { id: note.id }, data: { studyPackJson: pack as any } });
       void this.addFlashcardsToDeck(viewer.id, note, pack).catch(() => undefined);
-      return { success: true, noteId: note.id, pack, created: true };
+      return {
+        success: true,
+        noteId: note.id,
+        pack,
+        created: true,
+        creditsSpent: usage.creditsSpent,
+        ...(typeof usage.balanceAfter === 'number' ? { creditsBalance: usage.balanceAfter } : {}),
+      };
     } catch (err) {
       await this.premium.rollback(usage.usageId);
       this.logger.warn(`study pack failed for note ${note.id}: ${(err as Error)?.message}`);
@@ -324,7 +331,16 @@ ${excerpts}`,
         ? Array.from(new Set(usedPassages.map((p) => p.label).filter((l) => l !== 'Source'))).slice(0, 4)
         : [];
       const followUps = (Array.isArray(parsed?.followUps) ? parsed!.followUps : []).map((q) => str(q, 200)).filter(Boolean).slice(0, 3);
-      return { success: true, answer, covered, citations, sources, followUps };
+      return {
+        success: true,
+        answer,
+        covered,
+        citations,
+        sources,
+        followUps,
+        creditsSpent: usage.creditsSpent,
+        ...(typeof usage.balanceAfter === 'number' ? { creditsBalance: usage.balanceAfter } : {}),
+      };
     } catch (err) {
       await this.premium.rollback(usage.usageId);
       this.logger.warn(`ask note failed for ${note.id}: ${(err as Error)?.message}`);
