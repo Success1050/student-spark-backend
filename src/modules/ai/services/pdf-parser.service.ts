@@ -85,12 +85,20 @@ export class PdfParserService {
     const result = await pdfExtract(fileBuffer, { pagerender });
     const numPages = Number(result?.numpages) || pages.length;
     while (pages.length < numPages) pages.push('');
-    return { numPages, pages };
+    return { numPages, pages: pages.map((p) => this.sanitizeUtf8Text(p)) };
   }
 
-  /** Strips scanner watermarks / page markers and reports whether a page has real text. */
+  /** Strips NUL bytes, unsafe control chars, and unpaired UTF-16 surrogates rejected by PostgreSQL UTF-8. */
+  sanitizeUtf8Text(text: string): string {
+    const stripped = (text || '')
+      .replace(/\u0000/g, '')
+      .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+    return Buffer.from(stripped, 'utf8').toString('utf8');
+  }
+
+  /** Strips scanner watermarks / page markers and invalid UTF-8 bytes from a page. */
   cleanPageText(text: string): string {
-    return (text || '')
+    return this.sanitizeUtf8Text(text)
       .replace(/--\s*\d+\s*of\s*\d+\s*--/g, '')
       .replace(/CamScanner/gi, '')
       .trim();
@@ -167,6 +175,6 @@ export class PdfParserService {
       pdfText = ocrTexts.join('\n\n');
     }
 
-    return pdfText.trim();
+    return this.sanitizeUtf8Text(pdfText).trim();
   }
 }

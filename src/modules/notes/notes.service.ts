@@ -55,6 +55,7 @@ export class NotesService {
 
     return {
       ...publicNote,
+      status: note.processingStatus || 'READY',
       processing_status: note.processingStatus || 'READY',
       processing: {
         status: note.processingStatus || 'READY',

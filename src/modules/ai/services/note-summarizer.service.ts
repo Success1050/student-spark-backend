@@ -329,8 +329,9 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       const saved = await this.prisma.note.update({
         where: { id: noteId },
         data: {
-          summary: final.summary,
-          courseCode: final.course_code || 'General',
+          title: this.pdfParserService.sanitizeUtf8Text(note.title).trim() || note.title,
+          summary: this.pdfParserService.sanitizeUtf8Text(final.summary),
+          courseCode: this.pdfParserService.sanitizeUtf8Text(final.course_code || 'General') || 'General',
           listsOfTopic: final.lists_of_topic as unknown as object,
           processingStatus: 'READY',
           processingStage: 'done',
@@ -416,7 +417,13 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       pages = await this.extractPdfPages(noteId, userId, buffer);
     }
 
-    const slices = this.buildSlices(pages);
+    const sanitizedPages = pages.map((p) => this.pdfParserService.sanitizeUtf8Text(p));
+    const slices = this.buildSlices(sanitizedPages)
+      .map((s) => ({
+        ...s,
+        text: this.pdfParserService.sanitizeUtf8Text(s.text).trim(),
+      }))
+      .filter((s) => s.text.length > 0);
     if (!slices.length) {
       throw new BadRequestException(
         'Could not extract readable text from this document. Please upload a clearer PDF or image.',
