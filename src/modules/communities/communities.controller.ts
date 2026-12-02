@@ -6,8 +6,11 @@ import {
   Param,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 import { CommunitiesService } from './communities.service.js';
 import {
   CreateChannelDto,
@@ -20,6 +23,7 @@ import {
   UploadCommunityMediaDto,
 } from './dto/communities.dto.js';
 
+@UseGuards(SchoolModuleGuard)
 @Controller(['communities', 'api/communities'])
 export class CommunitiesController {
   constructor(private readonly communitiesService: CommunitiesService) {}
@@ -35,6 +39,7 @@ export class CommunitiesController {
   }
 
   @Post()
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   createCommunity(
     @UserId() userId: string,
     @Body() dto: CreateCommunityDto,
@@ -44,6 +49,7 @@ export class CommunitiesController {
   }
 
   @Post(':communityId/channels')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   createChannel(
     @UserId() userId: string,
     @Param('communityId') communityId: string,
@@ -53,17 +59,20 @@ export class CommunitiesController {
   }
 
   @Post(':communityId/join')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   joinCommunity(@UserId() userId: string, @Param('communityId') communityId: string) {
     return this.communitiesService.joinCommunity(userId, communityId);
   }
 
   @Post('join-code')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   joinByCode(@UserId() userId: string, @Body() dto: JoinCommunityByCodeDto) {
     return this.communitiesService.joinCommunityByInviteCode(userId, dto.inviteCode);
   }
 
   /** Mute / unmute chat push notifications for a community. Body: { muted: boolean } */
   @Post(':communityId/mute')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   setMuted(
     @UserId() userId: string,
     @Param('communityId') communityId: string,
@@ -74,11 +83,13 @@ export class CommunitiesController {
 
   /** Mark a channel read (clears its unread badge on all of the user's devices). */
   @Post('channels/:channelId/read')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   markChannelRead(@UserId() userId: string, @Param('channelId') channelId: string) {
     return this.communitiesService.markChannelRead(userId, channelId);
   }
 
   @Post(':communityId/leave')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   leaveCommunity(@UserId() userId: string, @Param('communityId') communityId: string) {
     return this.communitiesService.leaveCommunity(userId, communityId);
   }
@@ -97,6 +108,7 @@ export class CommunitiesController {
   }
 
   @Post('channels/:channelId/messages')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   sendChannelMessage(
     @UserId() userId: string,
     @Param('channelId') channelId: string,
@@ -106,6 +118,7 @@ export class CommunitiesController {
   }
 
   @Post('messages/:messageId/react')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   toggleReaction(
     @UserId() userId: string,
     @Param('messageId') messageId: string,
@@ -115,11 +128,13 @@ export class CommunitiesController {
   }
 
   @Post('messages/:messageId/pin')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   togglePin(@UserId() userId: string, @Param('messageId') messageId: string) {
     return this.communitiesService.togglePinMessage(userId, messageId);
   }
 
   @Delete('messages/:messageId')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   deleteMessage(@UserId() userId: string, @Param('messageId') messageId: string) {
     return this.communitiesService.deleteChannelMessage(userId, messageId);
   }
@@ -147,6 +162,7 @@ export class CommunitiesController {
   }
 
   @Post('dms')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   startDm(@UserId() userId: string, @Body() dto: StartDmDto) {
     return this.communitiesService.startOrGetDm(userId, dto.recipientId);
   }
@@ -165,6 +181,7 @@ export class CommunitiesController {
   }
 
   @Post('dms/:conversationId/messages')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   sendDmMessage(
     @UserId() userId: string,
     @Param('conversationId') conversationId: string,
@@ -174,6 +191,7 @@ export class CommunitiesController {
   }
 
   @Post('upload-media')
+  @RequireSchoolModule('STUDY_COMMUNITIES')
   uploadMedia(@UserId() userId: string, @Body() dto: UploadCommunityMediaDto) {
     return this.communitiesService.uploadChatMedia(userId, dto);
   }

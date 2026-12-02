@@ -7,8 +7,11 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 import {
   AdminRegisterStudentsDto,
   CreateTournamentDto,
@@ -19,6 +22,7 @@ import {
 } from './dto/tournaments.dto.js';
 import { TournamentsService } from './tournaments.service.js';
 
+@UseGuards(SchoolModuleGuard)
 @Controller(['tournaments', 'api/tournaments'])
 export class TournamentsController {
   constructor(private readonly tournamentsService: TournamentsService) {}
@@ -34,6 +38,7 @@ export class TournamentsController {
   }
 
   @Post()
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   createTournament(
     @UserId() userId: string,
     @Body() dto: CreateTournamentDto,
@@ -52,6 +57,7 @@ export class TournamentsController {
   }
 
   @Patch(':id/status')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   updateStatus(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -70,6 +76,7 @@ export class TournamentsController {
   }
 
   @Post(':id/register-students')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   adminRegisterStudents(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -80,6 +87,7 @@ export class TournamentsController {
   }
 
   @Post(':id/entries/:entryId/approve')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   approveEntry(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -89,6 +97,7 @@ export class TournamentsController {
   }
 
   @Delete(':id/entries/:entryId')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   withdrawEntry(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -98,16 +107,19 @@ export class TournamentsController {
   }
 
   @Post(':id/join')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   studentJoin(@UserId() userId: string, @Param('id') tournamentId: string) {
     return this.tournamentsService.studentJoinTournament(userId, tournamentId);
   }
 
   @Post(':id/start-attempt')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   startAttempt(@UserId() userId: string, @Param('id') tournamentId: string) {
     return this.tournamentsService.startAttempt(userId, tournamentId);
   }
 
   @Post(':id/submit-answer')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   submitAnswer(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -117,6 +129,7 @@ export class TournamentsController {
   }
 
   @Post(':id/anti-cheat')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   reportAntiCheat(
     @UserId() userId: string,
     @Param('id') tournamentId: string,
@@ -126,6 +139,7 @@ export class TournamentsController {
   }
 
   @Post(':id/cheer')
+  @RequireSchoolModule('INTER_SCHOOL_OLYMPIADS')
   sendCheer(
     @UserId() userId: string,
     @Param('id') tournamentId: string,

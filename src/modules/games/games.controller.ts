@@ -5,6 +5,7 @@ import {
   Param,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { GamesService } from './games.service.js';
 import { GameHintsService } from './game-hints.service.js';
@@ -19,7 +20,10 @@ import {
   SubmitSoloScoreDto,
 } from './dto/games.dto.js';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
+@UseGuards(SchoolModuleGuard)
 @Controller(['games', 'api/games'])
 export class GamesController {
   constructor(
@@ -54,6 +58,7 @@ export class GamesController {
   }
 
   @Post('hints/use')
+  @RequireSchoolModule('GAMES_ARCADE')
   useHintCredit(@UserId() userId: string) {
     return this.hintsService.useCredit(userId);
   }
@@ -72,6 +77,7 @@ export class GamesController {
   }
 
   @Post('solo/generate')
+  @RequireSchoolModule('GAMES_ARCADE')
   generateSoloGame(
     @Body() dto: GenerateSoloGameDto,
     @UserId() userId: string,
@@ -80,6 +86,7 @@ export class GamesController {
   }
 
   @Post('solo/submit')
+  @RequireSchoolModule('GAMES_ARCADE')
   submitSoloScore(
     @Body() dto: SubmitSoloScoreDto,
     @UserId() userId: string,
@@ -103,6 +110,7 @@ export class GamesController {
   }
 
   @Post('battle/create')
+  @RequireSchoolModule('GAMES_ARCADE')
   createBattle(
     @Body() dto: CreateBattleDto,
     @UserId() userId: string,
@@ -111,6 +119,7 @@ export class GamesController {
   }
 
   @Post('battle/join')
+  @RequireSchoolModule('GAMES_ARCADE')
   joinBattle(
     @Body() dto: JoinBattleDto,
     @UserId() userId: string,
@@ -124,6 +133,7 @@ export class GamesController {
   }
 
   @Post('battle/invite')
+  @RequireSchoolModule('GAMES_ARCADE')
   inviteFriend(
     @Body() dto: InviteBattleFriendDto,
     @UserId() userId: string,
