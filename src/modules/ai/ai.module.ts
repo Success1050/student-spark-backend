@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AiController } from './ai.controller.js';
 import { OpenAiService } from './services/openai.service.js';
 import { PdfParserService } from './services/pdf-parser.service.js';
+import { BookChaptersService } from './services/book-chapters.service.js';
 import { NoteSummarizerService } from './services/note-summarizer.service.js';
 import { StudyPlanAiService } from './services/study-plan-ai.service.js';
 import { QuizGeneratorAiService } from './services/quiz-generator-ai.service.js';
@@ -19,6 +20,7 @@ import { MarketplaceModule } from '../marketplace/marketplace.module.js';
   providers: [
     OpenAiService,
     PdfParserService,
+    BookChaptersService,
     NoteSummarizerService,
     StudyPlanAiService,
     QuizGeneratorAiService,
@@ -32,6 +34,7 @@ import { MarketplaceModule } from '../marketplace/marketplace.module.js';
   exports: [
     OpenAiService,
     PdfParserService,
+    BookChaptersService,
     NoteSummarizerService,
     StudyPlanAiService,
     QuizGeneratorAiService,

@@ -85,12 +85,14 @@ export class PastQuestionsController {
 
   @Post('departmental/:id/solve')
   solveDepartmentalPq(
+    @UserId() userId: string,
     @Param('id') id: string,
     @Body('forceRegenerate') forceRegenerate?: boolean,
   ) {
     return this.pastQuestionsService.solveDepartmentalPqWithAi(
       id,
       Boolean(forceRegenerate),
+      userId,
     );
   }
 

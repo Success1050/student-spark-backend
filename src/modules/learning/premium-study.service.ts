@@ -18,6 +18,7 @@ export const PREMIUM_STUDY_FEATURES = [
   'model_answer',
   'pq_scan',
   'smart_reschedule',
+  'pq_find',
 ] as const;
 export type PremiumStudyFeature = (typeof PREMIUM_STUDY_FEATURES)[number];
 
@@ -31,6 +32,7 @@ export const PREMIUM_STUDY_LABELS: Record<PremiumStudyFeature, string> = {
   model_answer: 'Past question model answers',
   pq_scan: 'Scan a past question paper',
   smart_reschedule: 'Smart study-plan reschedule',
+  pq_find: 'Find a past paper online',
 };
 
 /** Daily uses per tier. -1 = unlimited. Free applies to anyone without a personal paid plan. */
@@ -50,6 +52,7 @@ export const DEFAULT_PREMIUM_STUDY_RULES: Record<PremiumStudyFeature, PremiumStu
   model_answer: { freeDaily: 1, premiumDaily: 15, proDaily: 50 },
   pq_scan: { freeDaily: 0, premiumDaily: 5, proDaily: 15 },
   smart_reschedule: { freeDaily: 1, premiumDaily: -1, proDaily: -1 },
+  pq_find: { freeDaily: 1, premiumDaily: 10, proDaily: 30 },
 };
 
 export function normalizePremiumStudyRules(raw: unknown): Record<PremiumStudyFeature, PremiumStudyRule> {
@@ -129,17 +132,18 @@ export class PremiumStudyService {
    * The student's PERSONAL tier. A school plan never counts here. While FREE LAUNCH MODE is on
    * for independent learners, everyone is treated as unlimited.
    */
-  async tierOf(userId: string): Promise<{ tier: PremiumTier; unlimited: boolean; planName: string }> {
+  async tierOf(userId: string): Promise<{ tier: PremiumTier; unlimited: boolean; planName: string; isSchoolStudent: boolean }> {
     const [flags, user] = await Promise.all([
       this.entitlements.getBillingEnforcementFlags(),
-      this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, plan: true, subscriptionEnd: true } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, plan: true, subscriptionEnd: true, schoolId: true } }),
     ]);
-    if (String(user?.role || '').toUpperCase() === 'SUPER_ADMIN') return { tier: 'pro', unlimited: true, planName: 'Admin' };
-    if (!flags.enforceIndependentSubscriptions) return { tier: 'pro', unlimited: true, planName: 'Free launch' };
+    const isSchoolStudent = Boolean(user?.schoolId);
+    if (String(user?.role || '').toUpperCase() === 'SUPER_ADMIN') return { tier: 'pro', unlimited: true, planName: 'Admin', isSchoolStudent };
+    if (!flags.enforceIndependentSubscriptions) return { tier: 'pro', unlimited: true, planName: 'Free launch', isSchoolStudent };
     const snap = await this.entitlements.getIndependentEntitlementSnapshot(userId);
-    if (!snap || snap.isFreeTier || snap.isPlanExpired) return { tier: 'free', unlimited: false, planName: snap?.planName || 'Free' };
+    if (!snap || snap.isFreeTier || snap.isPlanExpired) return { tier: 'free', unlimited: false, planName: snap?.planName || 'Free', isSchoolStudent };
     const code = String(snap.planCode || '').toLowerCase();
-    return { tier: code === 'pro' ? 'pro' : 'premium', unlimited: false, planName: snap.planName };
+    return { tier: code === 'pro' ? 'pro' : 'premium', unlimited: false, planName: snap.planName, isSchoolStudent };
   }
 
   private limitFor(rule: PremiumStudyRule, tier: PremiumTier): number | null {
@@ -227,7 +231,7 @@ export class PremiumStudyService {
             canBuyCredits: cover.enabled,
             canSubscribe: tierInfo.tier !== 'pro',
             limitReached: true,
-            message: this.limitMessage(feature, tierInfo.tier, limit, cover),
+            message: this.limitMessage(feature, tierInfo.tier, limit, cover, tierInfo.isSchoolStudent),
           });
         }
         const paid = await this.credits.spend(userId, feature, cover.cost);
@@ -268,13 +272,15 @@ export class PremiumStudyService {
     tier: PremiumTier,
     limit: number,
     cover: { enabled: boolean; cost: number; balance: number; autoUse: boolean },
+    isSchoolStudent = false,
   ) {
     const label = PREMIUM_STUDY_LABELS[feature];
+    const schoolSuffix = isSchoolStudent ? " (school plans don't include it)" : '';
     const head =
       limit === 0
-        ? `${label} is part of a personal plan (school plans don't include it).`
+        ? `${label} is part of a personal plan${schoolSuffix}.`
         : tier === 'free'
-          ? `You've used your ${limit} free ${label} for today (school plans don't include it).`
+          ? `You've used your ${limit} free ${label} for today${schoolSuffix}.`
           : `You've used today's ${limit} for ${label} on your ${tier === 'pro' ? 'Pro' : 'Premium'} plan.`;
     if (!cover.enabled) return `${head} Get a personal plan to continue.`;
     if (cover.balance >= cover.cost && !cover.autoUse) {

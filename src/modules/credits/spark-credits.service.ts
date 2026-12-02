@@ -28,6 +28,7 @@ export const CREDIT_ACTIONS = [
   'model_answer',
   'pq_scan',
   'smart_reschedule',
+  'pq_find',
 ] as const;
 export type CreditAction = (typeof CREDIT_ACTIONS)[number];
 
@@ -50,6 +51,7 @@ export const CREDIT_ACTION_LABELS: Record<CreditAction, string> = {
   model_answer: 'Past question model answer',
   pq_scan: 'Scan a past question paper',
   smart_reschedule: 'Smart study-plan reschedule',
+  pq_find: 'Find a past paper online',
 };
 
 export interface CreditPack {
@@ -86,6 +88,7 @@ export const DEFAULT_CREDIT_COSTS: Record<CreditAction, number> = {
   model_answer: 1,
   pq_scan: 3,
   smart_reschedule: 1,
+  pq_find: 2,
 };
 
 /** Hint packs sold by older app versions: still honoured (1 hint = 1 credit). */

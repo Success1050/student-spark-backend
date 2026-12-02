@@ -1718,6 +1718,11 @@ model MarketplaceItem {
   moderatedById                   String?
   moderatedBy                     User?                      @relation("MarketplaceModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
   moderatedAt                     DateTime?
+  /// Real chapters built from the book's own PDF text (see BookChaptersService). Null until generated.
+  chaptersJson                    Json?
+  /// PROCESSING | READY | NO_TEXT (scanned / not a PDF) | FAILED
+  chaptersStatus                  String?
+  chaptersUpdatedAt               DateTime?
   purchases                       MarketplacePurchase[]
   createdAt                       DateTime                   @default(now())
   updatedAt                       DateTime                   @updatedAt

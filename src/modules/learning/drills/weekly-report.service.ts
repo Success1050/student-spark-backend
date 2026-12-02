@@ -171,8 +171,8 @@ export class WeeklyReportService {
 
   /** Get (and for finished weeks, store) a report. */
   async getReport(userId: string, week?: string) {
-    let weekStart = isYmd(week) ? mondayOf(week) : lastCompletedWeekStart();
     const current = currentWeekStart();
+    let weekStart = isYmd(week) ? mondayOf(week) : current;
     if (weekStart > current) weekStart = current;
     const finished = weekStart < current;
 

@@ -1,3 +1,4 @@
+import { BookChaptersService } from './book-chapters.service.js';
 import {
   BadRequestException,
   ForbiddenException,
@@ -37,6 +38,7 @@ export class AiTutorService {
     private readonly drmService: DrmWatermarkService,
     private readonly pdfParser: PdfParserService,
     @Optional() private readonly premium?: PremiumStudyService,
+    @Optional() private readonly bookChapters?: BookChaptersService,
     @Optional() private readonly entitlements?: SchoolEntitlementsService,
     @Optional() private readonly usageTracking?: UsageTrackingService,
   ) {}
@@ -200,10 +202,8 @@ export class AiTutorService {
         contextTitle = book.title;
         courseCode = book.courseCode;
 
-        const chapters = this.drmService.generateStructuredChapters({
-          ...book,
-          authorName: book.authorName || 'Academic Educator',
-        });
+        // Real chapters built from the book's PDF (empty until ready: then the tutor uses the description).
+        const chapters = this.bookChapters ? (await this.bookChapters.getOrStart(book.id)).chapters : [];
         const targetChapter =
           typeof dto.chapterNumber === 'number'
             ? chapters.find((c) => c.chapterNumber === dto.chapterNumber) || chapters[0]
@@ -218,7 +218,7 @@ export class AiTutorService {
           `Description: ${book.description}`,
           chapterTitle ? `Active Chapter: ${chapterTitle}` : '',
           targetChapter ? `Chapter Summary: ${targetChapter.summary}` : '',
-          targetChapter ? `Chapter Core Content:\n${targetChapter.content}` : '',
+          targetChapter ? `Chapter Core Content:\n${targetChapter.content.slice(0, 12000)}` : '',
           targetChapter?.keyPoints ? `Key Points:\n- ${targetChapter.keyPoints.join('\n- ')}` : '',
         ].filter(Boolean).join('\n\n');
       }

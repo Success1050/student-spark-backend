@@ -16,6 +16,15 @@ export class PqStudyController {
     return this.pqStudy.scanPaper(userId, dto);
   }
 
+  /** Find a past paper online by exam, subject and year. Uses 'pq_find' (free when already cached). */
+  @Post('find')
+  find(
+    @UserId() userId: string,
+    @Body() dto: { examBody?: string; subject?: string; year?: string; paperType?: string; courseOrSchool?: string },
+  ) {
+    return this.pqStudy.findPaperOnline(userId, dto);
+  }
+
   /** Free: topics x years heat map across the student's (and their school's) papers. */
   @Get('frequency')
   frequency(@UserId() userId: string, @Query('subject') subject?: string) {

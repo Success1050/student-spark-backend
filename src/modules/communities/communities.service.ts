@@ -17,6 +17,7 @@ import {
 } from './dto/communities.dto.js';
 import { CommunitiesGateway } from './gateways/communities.gateway.js';
 import { calculateRank } from '../games/games.service.js';
+import { assertNoOffPlatformContact } from './contact-guard.util.js';
 
 /**
  * Cut text to `max` characters without splitting an emoji / surrogate pair. A half emoji is an
@@ -831,6 +832,9 @@ export class CommunitiesService {
     if (!channelContent && !dto.attachmentType) {
       throw new BadRequestException('Type a message or attach something to send.');
     }
+    if (channelContent && dto.attachmentType !== 'GAME_INVITE') {
+      assertNoOffPlatformContact(channelContent);
+    }
     await this.joinCommunity(userId, channel.communityId);
 
     const message = await this.prisma.communityMessage.create({
@@ -1389,6 +1393,9 @@ export class CommunitiesService {
     const content = String(dto.content || '').trim();
     if (!content && !dto.attachmentType) {
       throw new BadRequestException('Type a message or attach something to send.');
+    }
+    if (content && dto.attachmentType !== 'GAME_INVITE') {
+      assertNoOffPlatformContact(content);
     }
     const recipientId =
       conversation.participantAId === userId

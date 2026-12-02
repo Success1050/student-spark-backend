@@ -184,10 +184,13 @@ export class PqStudyService {
       select: { questionKey: true },
     });
     const ready = new Set(cached.map((c) => c.questionKey));
+    const doc = await this.questionsDoc(paper.id).catch(() => null);
     return {
       success: true,
       paper: {
         ...paper,
+        /** Where web-found questions came from (shown as "Source" links). */
+        sources: doc?.source === 'WEB' ? doc.sources || [] : [],
         createdAt: paper.createdAt.toISOString(),
         questions: paper.questions.map((q) => ({ ...q, hasModelAnswer: ready.has(q.key) })),
         questionsAvailable: paper.questions.length > 0,
@@ -316,6 +319,142 @@ Rules: keep question text faithful (fix obvious OCR errors only); "number" as pr
       if (err instanceof BadRequestException) throw err;
       throw new BadRequestException('Scanning failed. You were not charged — please try again.');
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 1b. Find a past paper online (exam + subject + year) — uses 'pq_find'
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The AI searches the web for the real paper and copies its questions with source links.
+   * It never invents questions: if the paper can't be found, nothing is charged.
+   * A paper found once is cached and given free to the next student who asks for it.
+   */
+  async findPaperOnline(
+    userId: string,
+    dto: { examBody?: string; subject?: string; year?: string; paperType?: string; courseOrSchool?: string },
+  ) {
+    if (!userId) throw new ForbiddenException('Please sign in.');
+    const examBody = String(dto?.examBody || '').trim().toUpperCase().replace(/[^A-Z_ -]/g, '').slice(0, 30) || 'WAEC';
+    const subject = String(dto?.subject || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+    const year = String(dto?.year || '').trim().slice(0, 12);
+    const paperType = String(dto?.paperType || '').trim().slice(0, 30);
+    const courseOrSchool = String(dto?.courseOrSchool || '').trim().slice(0, 120);
+    if (subject.length < 2) throw new BadRequestException('Enter the subject (e.g. Biology).');
+    if (!/^(19|20)\d{2}(\/(19|20)?\d{2})?$/.test(year)) throw new BadRequestException('Enter the year, e.g. 2019.');
+    const cacheSubject = `${examBody}|${subject.toLowerCase()}|${paperType.toLowerCase()}|${courseOrSchool.toLowerCase()}`;
+
+    // Already found for someone else: free copy.
+    const cached = await this.prisma.topicContent.findFirst({
+      where: { examCode: 'PQ_WEB', subject: cacheSubject, topic: year, kind: 'PQ_PAPER' },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (cached) {
+      const c = cached.contentJson as any;
+      const saved = await this.saveFoundPaper(userId, c.title, c.subject || subject, year, c.questions, c.topics || [], c.sources || [], true);
+      return { ...saved, partial: (c.questions || []).length < 20 };
+    }
+
+    const { usageId } = await this.premium.consume(userId, 'pq_find');
+    try {
+      const label = `${examBody.replace(/_/g, '-')} ${subject} ${year}${paperType ? ` ${paperType}` : ''}${courseOrSchool ? ` (${courseOrSchool})` : ''}`;
+      const { text, sources } = await this.openAi.webSearchCompletion({
+        taskType: 'RESEARCH',
+        systemPrompt: `You find REAL Nigerian past exam papers on the web for students (WAEC, NECO, JAMB/UTME, NABTEB, BECE, Post-UTME, university exams).
+Search the web for the exact paper requested. Copy the questions exactly as they appear on the pages you found (objective options included). Do NOT write your own questions, do NOT fill gaps from memory, and do NOT mix papers from other years or subjects.
+If you cannot find that specific paper's questions, return {"found": false, "reason": "..."}.
+Return ONLY JSON:
+{"found": true, "title": "WAEC Biology 2019 Objective", "subject": "Biology", "year": "2019",
+ "questions": [{"number": "1", "text": "...", "options": ["A. ...","B. ...","C. ...","D. ..."], "topic": "Genetics"}],
+ "topics": [{"name": "Genetics", "probability": 80}]}
+Include up to 40 questions (keep each question complete; stop early rather than cut a question off). "topic" is the short syllabus topic each question tests. Keep the JSON compact.`,
+        userPrompt: `Find this past question paper and extract its questions: ${label}`,
+      });
+      const parsed = this.openAi.cleanJsonOutput<any>(text, {});
+      const questions = normalizePqQuestions(parsed?.questions, subject);
+      // Must be grounded in real pages. Full papers are often copyrighted, so the AI may only quote
+      // some questions: keep partial sets (3+) and always give the links to the full paper.
+      if (!parsed?.found || !sources.length || questions.length < 3) {
+        await this.premium.rollback(usageId);
+        return {
+          success: false,
+          found: false,
+          message:
+            `We couldn't find the ${label} paper online${parsed?.reason ? ` (${String(parsed.reason).slice(0, 160)})` : ''}. ` +
+            'You were not charged. Try another year, or scan the paper if you have it.',
+        };
+      }
+      const topics = (Array.isArray(parsed.topics) ? parsed.topics : [])
+        .map((t: any) => ({ name: String(t?.name || '').trim().slice(0, 120), probability: Math.max(1, Math.min(100, Number(t?.probability) || 60)) }))
+        .filter((t: any) => t.name)
+        .slice(0, 40);
+      const partial = questions.length < 20;
+      const title = `${String(parsed.title || label).slice(0, 140)}${partial ? ' (partial)' : ''}`;
+      await this.prisma.topicContent
+        .create({
+          data: {
+            examCode: 'PQ_WEB',
+            subject: cacheSubject,
+            topic: year,
+            kind: 'PQ_PAPER',
+            contentJson: { title, subject, questions, topics, sources } as any,
+          },
+        })
+        .catch(() => undefined);
+      const saved = await this.saveFoundPaper(userId, title, subject, year, questions, topics, sources, false);
+      return {
+        ...saved,
+        partial,
+        message: partial
+          ? `Found ${questions.length} questions from the ${label} paper. The full paper is at the source links (some sites only publish part of it for free).`
+          : `Found ${questions.length} questions from the ${label} paper.`,
+      };
+    } catch (err) {
+      this.logger.warn(`PQ find failed for ${userId}: ${(err as Error)?.message}`);
+      await this.premium.rollback(usageId);
+      if (err instanceof BadRequestException) throw err;
+      throw new BadRequestException("Searching for that paper failed. You were not charged — please try again.");
+    }
+  }
+
+  private async saveFoundPaper(
+    userId: string,
+    title: string,
+    subject: string,
+    year: string,
+    questions: StoredPqQuestion[],
+    topics: Array<{ name: string; probability: number }>,
+    sources: Array<{ url: string; title: string }>,
+    fromCache: boolean,
+  ) {
+    // Same paper already in this student's list: just open it.
+    const existing = await this.prisma.pastQuestion.findFirst({
+      where: { userId, title, year },
+      select: { id: true },
+    });
+    if (existing) return { ...(await this.getPaper(userId, existing.id)), success: true, found: true, fromCache };
+
+    const created = await this.prisma.pastQuestion.create({
+      data: {
+        userId,
+        schoolId: await this.userSchoolId(userId),
+        title,
+        subject: subject.slice(0, 160),
+        year: year.slice(0, 40),
+        fileUrl: sources[0]?.url || null,
+        analyzed: true,
+      },
+    });
+    if (topics.length) {
+      await this.prisma.pastQuestionTopic.createMany({
+        data: topics.map((t) => ({ pastQuestionId: created.id, name: t.name, probability: t.probability })),
+      });
+    }
+    const doc: StoredPqQuestionsDoc = { questions, source: 'WEB', sources, extractedAt: new Date().toISOString() };
+    await this.prisma.pqModelAnswer.create({
+      data: { pastQuestionId: created.id, questionKey: PQ_QUESTIONS_KEY, answerJson: doc as unknown as object },
+    });
+    return { ...(await this.getPaper(userId, created.id)), success: true, found: true, fromCache, sources };
   }
 
   // ---------------------------------------------------------------------------

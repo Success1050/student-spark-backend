@@ -17,7 +17,9 @@ export interface StoredPqQuestion {
 
 export interface StoredPqQuestionsDoc {
   questions: StoredPqQuestion[];
-  source: 'SCAN' | 'PDF' | 'DEPARTMENTAL';
+  source: 'SCAN' | 'PDF' | 'DEPARTMENTAL' | 'WEB';
+  /** Web pages the questions were taken from (source: 'WEB'). */
+  sources?: Array<{ url: string; title: string }>;
   extractedAt: string;
 }
 

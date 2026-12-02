@@ -156,13 +156,10 @@ export class PastQuestionsService {
         })
       : null;
 
-    const useSchoolScope =
-      query.schoolScope !== 'ALL_UNIVERSITIES' && Boolean(user?.schoolId);
-
-    const where: any = {};
-    if (useSchoolScope && user?.schoolId) {
-      where.OR = [{ schoolId: user.schoolId }, { schoolId: null }];
-    }
+    // Papers with a schoolId belong to that school (private to its members); schoolId null = public bank.
+    // Everyone sees public papers + their own school's papers, never another school's private ones.
+    // MY_SCHOOL narrows to the student's own school (plus public); ALL_UNIVERSITIES is the same set.
+    const where: any = { AND: [this.pqVisibilityFilter(user?.schoolId || null)] };
     if (query.departmentName?.trim()) {
       where.departmentName = {
         contains: query.departmentName.trim(),
@@ -328,15 +325,32 @@ export class PastQuestionsService {
     return this.formatDepartmentalPq(created);
   }
 
+  /** Public papers (schoolId null) + the viewer's own school's papers. */
+  private pqVisibilityFilter(schoolId: string | null) {
+    return schoolId ? { OR: [{ schoolId: null }, { schoolId }] } : { schoolId: null };
+  }
+
   async solveDepartmentalPqWithAi(
     pqId: string,
     forceRegenerate = false,
+    userId?: string,
   ) {
     const pq = await this.prisma.departmentalPastQuestion.findUnique({
       where: { id: pqId },
     });
     if (!pq) {
       throw new NotFoundException('Departmental past question not found.');
+    }
+    // Another school's private paper: behave as if it doesn't exist.
+    if (pq.schoolId) {
+      const viewer = userId
+        ? await this.prisma.user.findUnique({ where: { id: userId }, select: { schoolId: true, role: true } })
+        : null;
+      const member = viewer?.schoolId === pq.schoolId ||
+        (userId ? Boolean(await this.prisma.membership.findFirst({ where: { userId, schoolId: pq.schoolId }, select: { id: true } })) : false);
+      if (String(viewer?.role || '').toUpperCase() !== 'SUPER_ADMIN' && !member) {
+        throw new NotFoundException('Departmental past question not found.');
+      }
     }
 
     if (pq.aiSolutionJson && !forceRegenerate) {

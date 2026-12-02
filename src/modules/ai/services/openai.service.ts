@@ -237,6 +237,76 @@ export class OpenAiService {
     return response.choices[0]?.message?.content?.trim() ?? '';
   }
 
+  /**
+   * Answer with a live web search: OpenAI Responses API web_search tool, or Gemini Google Search
+   * grounding. Returns the model's text plus the web pages it used (empty when nothing was found).
+   */
+  async webSearchCompletion(params: {
+    systemPrompt: string;
+    userPrompt: string;
+    taskType?: AiTaskType;
+  }): Promise<{ text: string; sources: Array<{ url: string; title: string }> }> {
+    const runtime = await this.getRuntimeAiConfig(params.taskType || 'RESEARCH');
+    const dedupe = (list: Array<{ url: string; title: string }>) => {
+      const seen = new Set<string>();
+      return list.filter((s) => s.url && !seen.has(s.url) && seen.add(s.url)).slice(0, 10);
+    };
+
+    if (runtime.provider === 'GEMINI' && runtime.geminiApiKey) {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(runtime.model)}:generateContent?key=${encodeURIComponent(runtime.geminiApiKey)}`;
+      const { data } = await axios.post(
+        endpoint,
+        {
+          contents: [{ role: 'user', parts: [{ text: params.userPrompt }] }],
+          systemInstruction: { parts: [{ text: params.systemPrompt }] },
+          tools: [{ google_search: {} }],
+          generationConfig: { temperature: 0.1, maxOutputTokens: 12000 },
+        },
+        { timeout: 90_000 },
+      );
+      const cand = data?.candidates?.[0];
+      const text = (cand?.content?.parts || []).map((p: any) => p?.text || '').join('').trim();
+      const chunks = cand?.groundingMetadata?.groundingChunks || [];
+      const sources = chunks
+        .map((c: any) => ({ url: String(c?.web?.uri || ''), title: String(c?.web?.title || '') }))
+        .filter((s: any) => s.url);
+      return { text, sources: dedupe(sources) };
+    }
+
+    // Web search needs a model that supports the tool; the cheap default (gpt-4o-mini) does.
+    const model = /^(gpt-4o|gpt-4\.1|gpt-5|o4)/i.test(runtime.model) ? runtime.model : 'gpt-4o-mini';
+    const response: any = await this.getClient().responses.create({
+      model,
+      instructions: params.systemPrompt,
+      input: params.userPrompt,
+      tools: [{ type: 'web_search_preview' }],
+      // Also return the pages the search visited (citations are often missing when we ask for JSON).
+      include: ['web_search_call.action.sources'],
+      temperature: 0.1,
+      max_output_tokens: 12000,
+    } as any);
+    const sources: Array<{ url: string; title: string }> = [];
+    for (const item of response?.output || []) {
+      if (item?.type === 'web_search_call') {
+        for (const src of item?.action?.sources || []) {
+          if (src?.url) sources.push({ url: String(src.url), title: String(src.title || '') });
+        }
+        continue;
+      }
+      if (item?.type !== 'message') continue;
+      for (const part of item.content || []) {
+        for (const ann of part?.annotations || []) {
+          if (ann?.type === 'url_citation' && ann.url) sources.push({ url: String(ann.url), title: String(ann.title || '') });
+        }
+      }
+    }
+    const text = String(response?.output_text || '').trim();
+    // Links the model wrote into its answer count too.
+    for (const m of text.match(/https?:\/\/[^\s"')\]]+/g) || []) sources.push({ url: m, title: '' });
+    const cleaned = sources.map((s) => ({ ...s, url: s.url.replace(/[?&]utm_source=openai/, '') }));
+    return { text, sources: dedupe(cleaned) };
+  }
+
   async extractTextFromImageBatch(base64Images: string[]): Promise<string> {
     const runtime = await this.getRuntimeAiConfig('SUMMARIZER');
 

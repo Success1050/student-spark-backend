@@ -1,3 +1,6 @@
+import type { BookChapter } from './drm/drm-watermark.service.js';
+import { ModuleRef } from '@nestjs/core';
+import { BookChaptersService } from '../ai/services/book-chapters.service.js';
 import {
   BadRequestException,
   Injectable,
@@ -30,7 +33,17 @@ export class MarketplaceService {
     private readonly drm: DrmWatermarkService,
     private readonly storage: StorageService,
     private readonly walletService: ReferralsWalletService,
+    private readonly moduleRef: ModuleRef,
   ) {}
+
+  /** BookChaptersService lives in AiModule (which imports this module), so it's looked up at runtime. */
+  private bookChapters(): BookChaptersService | null {
+    try {
+      return this.moduleRef.get(BookChaptersService, { strict: false });
+    } catch {
+      return null;
+    }
+  }
 
   /**
    * Retrieves materials according to active shelf and tenant hierarchy scopes.
@@ -871,12 +884,20 @@ export class MarketplaceService {
             selfCheckQuestions: [],
           },
         ]
-      : this.drm.generateStructuredChapters({
-          title: item.title,
-          courseCode: item.courseCode,
-          authorName: item.authorName || 'Educator',
-          description: item.description,
-        });
+      : null;
+    // Books: chapters are built from the PDF's own text (once, cached). Until ready, readers use the PDF view.
+    let chaptersStatus: string = isDirectClassNote ? 'READY' : 'PROCESSING';
+    let bookChapters: BookChapter[] = (chapters as BookChapter[] | null) || [];
+    if (!isDirectClassNote) {
+      const svc = this.bookChapters();
+      if (svc) {
+        const res = await svc.getOrStart(item.id);
+        chaptersStatus = res.status;
+        bookChapters = res.chapters;
+      } else {
+        chaptersStatus = 'FAILED';
+      }
+    }
 
     return {
       bookId: item.id,
@@ -896,7 +917,9 @@ export class MarketplaceService {
       studentIdentifier: watermark.studentIdentifier,
       offlineLicenseToken: offlineToken,
       blockScreenshots: true,
-      chapters,
+      chapters: bookChapters,
+      /** PROCESSING (chapters being built from the PDF), READY, NO_TEXT (scanned: use PDF view) or FAILED. */
+      chaptersStatus,
     };
   }
 
