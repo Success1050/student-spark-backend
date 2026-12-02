@@ -206,6 +206,7 @@ export class UsersService {
       id: c.id,
       user_id: c.userId,
       course_code: c.courseCode,
+      courseCode: c.courseCode,
       color: c.color,
     }));
   }
@@ -224,6 +225,7 @@ export class UsersService {
         id: created.id,
         user_id: created.userId,
         course_code: created.courseCode,
+        courseCode: created.courseCode,
         color: created.color,
       },
     ];

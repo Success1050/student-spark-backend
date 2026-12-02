@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import * as fs from 'fs';
 import * as os from 'os';
 import { randomUUID } from 'crypto';
@@ -138,7 +138,10 @@ export class PdfParserService {
     }
   }
 
-  async extractTextFromPdfBuffer(fileBuffer: Buffer): Promise<string> {
+  async extractTextFromPdfBuffer(
+    fileBuffer: Buffer,
+    opts?: { allowOcr?: boolean; onOcrBlocked?: () => never },
+  ): Promise<string> {
     let pdfText = '';
 
     try {
@@ -159,6 +162,12 @@ export class PdfParserService {
     const hasNoText = !pdfText || cleanText.length < 50;
 
     if (hasNoText) {
+      if (opts?.allowOcr === false) {
+        if (opts.onOcrBlocked) opts.onOcrBlocked();
+        throw new BadRequestException(
+          'Scanned PDFs require Vision OCR, which is not included in your current plan.',
+        );
+      }
       this.logger.log('PDF appears scanned -> performing batched GPT-4o-mini Vision OCR');
       const images = await this.convertPdfBufferToBase64Images(fileBuffer);
       const batchSize = 5;

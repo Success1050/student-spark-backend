@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
@@ -14,6 +15,7 @@ import axios from 'axios';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { StorageService } from '../../storage/storage.service.js';
 import { UsageTrackingService } from '../../usage-tracking/usage-tracking.service.js';
+import { SchoolEntitlementsService } from '../../entitlements/school-entitlements.service.js';
 import { getRandomColor } from '../../../common/utils/helpers.util.js';
 import { OpenAiService } from './openai.service.js';
 import { PdfParserService } from './pdf-parser.service.js';
@@ -92,6 +94,7 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
     private readonly notifications: NotificationsService,
     private readonly gateway: InAppNotificationGateway,
     private readonly queue: NoteProcessingQueue,
+    @Optional() private readonly entitlements?: SchoolEntitlementsService,
   ) {
     fs.mkdirSync(NOTE_UPLOAD_TMP_DIR, { recursive: true });
     this.queue.registerHandler((noteId) => this.processNote(noteId));
@@ -154,6 +157,23 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       throw new BadRequestException('Missing fields (file, title, userId)');
     }
 
+    const isImage = Boolean(mimeType?.startsWith('image/'));
+    if (isImage) {
+      const ocrGate = await this.checkVisionOcrGate(userId);
+      if (ocrGate.blocked) {
+        await this.safeUnlink(localFilePath);
+        throw new ForbiddenException({
+          code: 'MODULE_LOCKED',
+          requiredModules: ['VISION_OCR'],
+          isIndependent: ocrGate.isIndependent,
+          isPlanExpired: ocrGate.isPlanExpired,
+          tierName: ocrGate.tierName,
+          canBuyCredits: false,
+          message: ocrGate.message,
+        });
+      }
+    }
+
     try {
       await this.usageTracking.verifyQuota(userId, 'note_upload');
     } catch (err) {
@@ -161,7 +181,6 @@ export class NoteSummarizerService implements OnApplicationBootstrap {
       throw err;
     }
 
-    const isImage = Boolean(mimeType?.startsWith('image/'));
     const usageRecordId = await this.usageTracking.recordUsage(userId, 'note_upload');
 
     const note = await this.prisma.note.create({
@@ -791,23 +810,105 @@ Return ONLY valid JSON:
   // Helpers
   // ---------------------------------------------------------------------------
 
+  private async checkVisionOcrGate(userId: string): Promise<{
+    blocked: boolean;
+    isIndependent: boolean;
+    isPlanExpired: boolean;
+    tierName: string | null;
+    message: string;
+  }> {
+    if (!userId) {
+      return {
+        blocked: false,
+        isIndependent: true,
+        isPlanExpired: false,
+        tierName: null,
+        message: '',
+      };
+    }
+
+    const [user, policy] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          role: true,
+          schoolId: true,
+          memberships: { orderBy: { isDefault: 'desc' }, take: 1, select: { schoolId: true } },
+        },
+      }),
+      this.getUploadPolicyConfig(),
+    ]);
+
+    if (String(user?.role || '').toUpperCase() === 'SUPER_ADMIN') {
+      return {
+        blocked: false,
+        isIndependent: false,
+        isPlanExpired: false,
+        tierName: null,
+        message: '',
+      };
+    }
+
+    const resolvedSchoolId = user?.memberships?.[0]?.schoolId || user?.schoolId || null;
+    if (!resolvedSchoolId && this.entitlements) {
+      const indSnap = await this.entitlements.getIndependentEntitlementSnapshot(userId);
+      if (
+        indSnap &&
+        indSnap.billingEnforced &&
+        !indSnap.launchFreeMode &&
+        !indSnap.enabledModules.includes('VISION_OCR')
+      ) {
+        return {
+          blocked: true,
+          isIndependent: true,
+          isPlanExpired: Boolean(indSnap.isPlanExpired),
+          tierName: indSnap.planName,
+          message: `Scanned documents and photos require Vision OCR, which isn't included in your ${indSnap.planName} plan. Upgrade to Premium Scholar or Pro Scholar to unlock Vision OCR.`,
+        };
+      }
+    }
+
+    if (policy.requireSubscriptionForOcr && !(await this.usageTracking.hasPaidAccess(userId))) {
+      return {
+        blocked: true,
+        isIndependent: !resolvedSchoolId,
+        isPlanExpired: false,
+        tierName: null,
+        message:
+          'Scanned documents and photos need Vision OCR, which is available on paid plans. Upgrade to summarize this file.',
+      };
+    }
+
+    return {
+      blocked: false,
+      isIndependent: !resolvedSchoolId,
+      isPlanExpired: false,
+      tierName: null,
+      message: '',
+    };
+  }
+
   /**
    * Enforces the super-admin "subscription required" rules for full textbooks and scanned
    * documents that need OCR. Free-plan users get a clear upgrade message instead.
    */
   private async assertPremiumAllowed(userId: string, kind: 'large' | 'ocr', pageCount: number) {
+    if (kind === 'ocr') {
+      const ocrGate = await this.checkVisionOcrGate(userId);
+      if (ocrGate.blocked) {
+        throw new SubscriptionRequiredError(ocrGate.message);
+      }
+      return;
+    }
+
     const policy = await this.getUploadPolicyConfig();
     const gated =
-      kind === 'ocr'
-        ? policy.requireSubscriptionForOcr
-        : policy.requireSubscriptionForLargeNotes && pageCount > policy.largeNotePageThreshold;
+      policy.requireSubscriptionForLargeNotes && pageCount > policy.largeNotePageThreshold;
     if (!gated) return;
     if (await this.usageTracking.hasPaidAccess(userId)) return;
 
     throw new SubscriptionRequiredError(
-      kind === 'ocr'
-        ? 'Scanned documents and photos need OCR, which is available on paid plans. Subscribe to summarize this file.'
-        : `This document has ${pageCount} pages. Summarizing documents over ${policy.largeNotePageThreshold} pages (like full textbooks) is available on paid plans. Subscribe to continue.`,
+      `This document has ${pageCount} pages. Summarizing documents over ${policy.largeNotePageThreshold} pages (like full textbooks) is available on paid plans. Subscribe to continue.`,
     );
   }
 
@@ -829,10 +930,16 @@ Return ONLY valid JSON:
 
   /** What the app should know before an upload (shown as hints / upgrade prompts). */
   async getUploadPolicy(userId: string) {
-    const policy = await this.getUploadPolicyConfig();
-    const isSubscribed = userId ? await this.usageTracking.hasPaidAccess(userId) : false;
+    const [policy, ocrGate, isSubscribed] = await Promise.all([
+      this.getUploadPolicyConfig(),
+      userId ? this.checkVisionOcrGate(userId) : Promise.resolve(null),
+      userId ? this.usageTracking.hasPaidAccess(userId) : Promise.resolve(false),
+    ]);
     return {
       ...policy,
+      requireSubscriptionForOcr: Boolean(
+        policy.requireSubscriptionForOcr || ocrGate?.blocked,
+      ),
       isSubscribed,
       maxUploadMb: Math.round(NOTE_MAX_UPLOAD_BYTES / (1024 * 1024)),
       maxPages: MAX_PAGES,

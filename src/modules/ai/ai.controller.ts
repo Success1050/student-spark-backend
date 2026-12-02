@@ -235,6 +235,7 @@ export class AiController {
   async extractTutorFile(
     @UploadedFile()
     file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+    @UserId() userId: string,
   ) {
     if (!file?.buffer?.length) {
       throw new BadRequestException('No file uploaded');
@@ -243,6 +244,7 @@ export class AiController {
       file.buffer,
       file.originalname || 'study-file',
       file.mimetype,
+      userId,
     );
   }
 
@@ -255,7 +257,8 @@ export class AiController {
   async extractTutorFileAlias(
     @UploadedFile()
     file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+    @UserId() userId: string,
   ) {
-    return this.extractTutorFile(file);
+    return this.extractTutorFile(file, userId);
   }
 }

@@ -318,7 +318,7 @@ export class DrillsService {
         };
       }
       const session = await this.prisma.drillSession.create({
-        data: { userId, date, kind: 'DAILY', itemIds: items.map((i) => i.id) },
+        data: { userId, date, kind: 'DAILY', itemIds: Array.from(new Set(items.map((i) => i.id))) },
       });
       usageId = null;
       return { success: true, reused: false, creditsSpent, session: await this.sessionView(session) };
@@ -455,7 +455,7 @@ Reply ONLY with JSON: {"questions":[{"prompt":"...","options":["...","...","..."
         });
       }
       const session = await this.prisma.drillSession.create({
-        data: { userId, date: lagosDate(), kind: 'FIX_TOPIC', subjectKey, topic: topicName, itemIds: picked.slice(0, DRILL_SIZE).map((p) => p.id) },
+        data: { userId, date: lagosDate(), kind: 'FIX_TOPIC', subjectKey, topic: topicName, itemIds: Array.from(new Set(picked.slice(0, DRILL_SIZE).map((p) => p.id))) },
       });
       usageId = null;
       return { success: true, creditsSpent, session: await this.sessionView(session) };

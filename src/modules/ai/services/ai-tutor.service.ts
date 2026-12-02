@@ -1,10 +1,18 @@
-import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { OpenAiService } from './openai.service.js';
 import { PdfParserService } from './pdf-parser.service.js';
 import { DrmWatermarkService } from '../../marketplace/drm/drm-watermark.service.js';
 import { AiTutorChatDto } from '../dto/ai-requests.dto.js';
 import { PremiumStudyService } from '../../learning/premium-study.service.js';
+import { SchoolEntitlementsService } from '../../entitlements/school-entitlements.service.js';
+import { UsageTrackingService } from '../../usage-tracking/usage-tracking.service.js';
 
 export interface AiTutorResponse {
   answer: string;
@@ -29,7 +37,67 @@ export class AiTutorService {
     private readonly drmService: DrmWatermarkService,
     private readonly pdfParser: PdfParserService,
     @Optional() private readonly premium?: PremiumStudyService,
+    @Optional() private readonly entitlements?: SchoolEntitlementsService,
+    @Optional() private readonly usageTracking?: UsageTrackingService,
   ) {}
+
+  private async assertVisionOcrAllowed(userId?: string): Promise<void> {
+    if (!userId) return;
+
+    const [user, cfg] = await Promise.all([
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          role: true,
+          schoolId: true,
+          memberships: { orderBy: { isDefault: 'desc' }, take: 1, select: { schoolId: true } },
+        },
+      }),
+      this.prisma.platformConfig
+        .findUnique({ where: { key: 'GLOBAL' }, select: { requireSubscriptionForOcr: true } })
+        .catch(() => null),
+    ]);
+
+    if (String(user?.role || '').toUpperCase() === 'SUPER_ADMIN') return;
+
+    const resolvedSchoolId = user?.memberships?.[0]?.schoolId || user?.schoolId || null;
+    if (!resolvedSchoolId && this.entitlements) {
+      const indSnap = await this.entitlements.getIndependentEntitlementSnapshot(userId);
+      if (
+        indSnap &&
+        indSnap.billingEnforced &&
+        !indSnap.launchFreeMode &&
+        !indSnap.enabledModules.includes('VISION_OCR')
+      ) {
+        throw new ForbiddenException({
+          code: 'MODULE_LOCKED',
+          requiredModules: ['VISION_OCR'],
+          isIndependent: true,
+          isPlanExpired: Boolean(indSnap.isPlanExpired),
+          tierName: indSnap.planName,
+          canBuyCredits: false,
+          message: `Scanning photos and scanned PDFs requires Vision OCR, which isn't included in your ${indSnap.planName} plan. Upgrade to Premium Scholar or Pro Scholar to unlock it.`,
+        });
+      }
+    }
+
+    if (
+      cfg?.requireSubscriptionForOcr &&
+      this.usageTracking &&
+      !(await this.usageTracking.hasPaidAccess(userId))
+    ) {
+      throw new ForbiddenException({
+        code: 'MODULE_LOCKED',
+        requiredModules: ['VISION_OCR'],
+        isIndependent: !resolvedSchoolId,
+        isPlanExpired: false,
+        tierName: null,
+        canBuyCredits: false,
+        message:
+          'Scanning photos and scanned PDFs requires Vision OCR on a paid plan. Upgrade to continue.',
+      });
+    }
+  }
 
   /**
    * Extracts readable text from a PDF, photo/image, or plain text file uploaded
@@ -39,6 +107,7 @@ export class AiTutorService {
     fileBuffer: Buffer,
     fileName: string,
     mimeType?: string,
+    userId?: string,
   ): Promise<{ fileName: string; extractedText: string; charCount: number; preview: string }> {
     const lowerName = (fileName || '').toLowerCase();
     const mime = (mimeType || '').toLowerCase();
@@ -52,9 +121,21 @@ export class AiTutorService {
     ) {
       rawText = fileBuffer.toString('utf8');
     } else if (mime.startsWith('image/')) {
+      await this.assertVisionOcrAllowed(userId);
       rawText = await this.openAi.extractTextFromImageBatch([fileBuffer.toString('base64')]);
     } else if (mime === 'application/pdf' || lowerName.endsWith('.pdf')) {
-      rawText = await this.pdfParser.extractTextFromPdfBuffer(fileBuffer);
+      let ocrBlockedErr: unknown = null;
+      try {
+        await this.assertVisionOcrAllowed(userId);
+      } catch (err) {
+        ocrBlockedErr = err;
+      }
+      rawText = await this.pdfParser.extractTextFromPdfBuffer(fileBuffer, {
+        allowOcr: !ocrBlockedErr,
+        onOcrBlocked: () => {
+          throw ocrBlockedErr;
+        },
+      });
     } else {
       throw new BadRequestException(
         'Unsupported file type. Upload a PDF, image (JPG/PNG/WEBP), or text file.',
