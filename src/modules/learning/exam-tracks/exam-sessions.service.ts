@@ -520,7 +520,7 @@ export class ExamSessionsService {
       }
       if (cur.length) batches.push(cur);
       const results = await Promise.allSettled(
-        batches.slice(0, 2).map((b) => this.content.generateMixedBatch(r.contentExam, r.subject, b)),
+        batches.slice(0, 3).map((b) => this.content.generateMixedBatch(r.contentExam, r.subject, b)),
       );
       results.forEach((res) => {
         if (res.status === 'rejected') this.logger.warn(`mock generation failed (${r.subject}): ${res.reason?.message}`);

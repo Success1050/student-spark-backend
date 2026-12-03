@@ -697,6 +697,14 @@ model User {
   autoUseCredits              Boolean              @default(true)
   creditTransactions          CreditTransaction[]
   trustedDevices              TrustedDevice[]
+  focusSessions               FocusSession[]
+  studySubjects               StudySubject[]
+  studyPartnersOut            StudyPartner[]       @relation("StudyPartnerFrom")
+  studyPartnersIn             StudyPartner[]       @relation("StudyPartnerTo")
+  /// Daily focus goal (minutes) for the focus timer.
+  focusDailyGoalMinutes       Int                  @default(60)
+  /// Lagos week (Monday YYYY-MM-DD) in which a streak freeze was last used (paid plans: 1 a week).
+  streakFreezeWeek            String?
   examTracks                  ExamTrackEnrollment[]
   topicMastery                TopicMastery[]
   reviewItems                 ReviewItem[]
@@ -1174,6 +1182,65 @@ model TrustedDevice {
 
   @@unique([userId, tenantKey, deviceHash])
   @@map("trusted_devices")
+}
+
+/// One focus-timer session (Pomodoro), tied to a subject / plan task. Counts as study time.
+model FocusSession {
+  id               String    @id @default(uuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject          String?
+  subjectKey       String?
+  topic            String?
+  studyTaskId      String?
+  plannedMinutes   Int       @default(25)
+  /// Focused seconds actually completed (server-clamped).
+  focusedSeconds   Int       @default(0)
+  /// RUNNING | COMPLETED | ABANDONED
+  status           String    @default("RUNNING")
+  deepFocus        Boolean   @default(false)
+  /// Post-session check (premium): questions + score.
+  checkJson        Json?
+  checkScore       Int?
+  startedAt        DateTime  @default(now())
+  endedAt          DateTime?
+  createdAt        DateTime  @default(now())
+
+  @@index([userId, startedAt])
+  @@map("focus_sessions")
+}
+
+/// A subject the student studies (their own list), with optional exam date and weekly time goal.
+model StudySubject {
+  id                String    @id @default(uuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name              String
+  examDate          DateTime?
+  weeklyGoalMinutes Int?
+  color             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([userId, name])
+  @@map("study_subjects")
+}
+
+/// Study partners: weekly side-by-side comparison (focus time, drills, readiness).
+model StudyPartner {
+  id          String   @id @default(uuid())
+  fromUserId  String
+  fromUser    User     @relation("StudyPartnerFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUserId    String
+  toUser      User     @relation("StudyPartnerTo", fields: [toUserId], references: [id], onDelete: Cascade)
+  /// PENDING | ACCEPTED
+  status      String   @default("PENDING")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([fromUserId, toUserId])
+  @@index([toUserId, status])
+  @@map("study_partners")
 }
 
 model DevicePushToken {

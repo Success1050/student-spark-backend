@@ -178,7 +178,7 @@ export class MasteryService {
         dueAt: new Date(Date.now() + intervalDays * 86_400_000),
       },
     });
-    void this.record(userId, [{ subjectKey: item.subjectKey, subject: item.subject, topic: item.topic, correct }]);
+    await this.record(userId, [{ subjectKey: item.subjectKey, subject: item.subject, topic: item.topic, correct }]);
     return updated;
   }
 

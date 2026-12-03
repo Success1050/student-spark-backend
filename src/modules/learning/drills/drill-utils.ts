@@ -57,9 +57,16 @@ export function isYmd(v: unknown): v is string {
 }
 
 /** Streak as the student sees it now: it only survives if the last drill was today or yesterday. */
-export function liveStreak(user: { drillStreak: number; lastDrillDate: string | null } | null, today = lagosDate()): number {
+export function liveStreak(
+  user: { drillStreak: number; lastDrillDate: string | null; streakFreezeWeek?: string | null } | null,
+  today = lagosDate(),
+  canFreeze = false,
+): number {
   if (!user?.lastDrillDate) return 0;
-  return user.lastDrillDate === today || user.lastDrillDate === addDays(today, -1) ? user.drillStreak : 0;
+  if (user.lastDrillDate === today || user.lastDrillDate === addDays(today, -1)) return user.drillStreak;
+  // Paid plans: one missed day a week is forgiven, so the streak is still "alive" until today's drill.
+  if (canFreeze && user.lastDrillDate === addDays(today, -2) && user.streakFreezeWeek !== mondayOf(today)) return user.drillStreak;
+  return 0;
 }
 
 /** Subject key "JAMB:Biology" -> { examCode: 'JAMB', subject: 'Biology', isExam: true }. */

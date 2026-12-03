@@ -19,6 +19,8 @@ export const PREMIUM_STUDY_FEATURES = [
   'pq_scan',
   'smart_reschedule',
   'pq_find',
+  'focus_check',
+  'smart_plan',
 ] as const;
 export type PremiumStudyFeature = (typeof PREMIUM_STUDY_FEATURES)[number];
 
@@ -33,6 +35,8 @@ export const PREMIUM_STUDY_LABELS: Record<PremiumStudyFeature, string> = {
   pq_scan: 'Scan a past question paper',
   smart_reschedule: 'Smart study-plan reschedule',
   pq_find: 'Find a past paper online',
+  focus_check: 'Post-focus 5-question check',
+  smart_plan: 'Smart plan rebuild (weak topics + exam date)',
 };
 
 /** Daily uses per tier. -1 = unlimited. Free applies to anyone without a personal paid plan. */
@@ -53,6 +57,8 @@ export const DEFAULT_PREMIUM_STUDY_RULES: Record<PremiumStudyFeature, PremiumStu
   pq_scan: { freeDaily: 0, premiumDaily: 5, proDaily: 15 },
   smart_reschedule: { freeDaily: 1, premiumDaily: -1, proDaily: -1 },
   pq_find: { freeDaily: 1, premiumDaily: 10, proDaily: 30 },
+  focus_check: { freeDaily: 1, premiumDaily: 10, proDaily: 30 },
+  smart_plan: { freeDaily: 0, premiumDaily: 3, proDaily: 10 },
 };
 
 export function normalizePremiumStudyRules(raw: unknown): Record<PremiumStudyFeature, PremiumStudyRule> {

@@ -21,7 +21,10 @@ export interface WeeklyStats {
   weekStart: string;
   weekEnd: string;
   studyMinutes: number;
-  minutesBreakdown: { tasks: number; quizzes: number; drills: number };
+  /** `focus` = focus-timer minutes (added later; older stored reports may not have it). */
+  minutesBreakdown: { tasks: number; quizzes: number; drills: number; focus?: number };
+  /** Focus-timer sessions this week (added later; older stored reports may not have it). */
+  focusSessions?: number;
   tasksCompleted: number;
   quizzesTaken: number;
   quizAvg: number | null;
@@ -66,7 +69,7 @@ export class WeeklyReportService {
   /** Compute a week's stats from live data. */
   async compute(userId: string, weekStart: string): Promise<StoredStats> {
     const { start, end } = weekRange(weekStart);
-    const [user, tasks, quizzes, drills, mastery, prev] = await Promise.all([
+    const [user, tasks, quizzes, drills, mastery, prev, focus] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: userId }, select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true } }),
       this.prisma.studyTask.findMany({
         where: { userId, completed: true, completedAt: { gte: start, lt: end } },
@@ -85,15 +88,20 @@ export class WeeklyReportService {
         select: { subjectKey: true, subject: true, topic: true, score: true, attempts: true, lastPracticedAt: true, createdAt: true },
       }),
       this.prisma.weeklyStudyReport.findUnique({ where: { userId_weekStart: { userId, weekStart: addDays(weekStart, -7) } } }),
+      this.prisma.focusSession.findMany({
+        where: { userId, status: { not: 'RUNNING' }, startedAt: { gte: start, lt: end }, focusedSeconds: { gt: 0 } },
+        select: { focusedSeconds: true, startedAt: true },
+      }),
     ]);
 
     const taskMin = tasks.reduce((s, t) => s + (t.durationMinutes || 0), 0);
     const quizMin = quizzes.reduce((s, q) => s + (q.timeSpentSeconds || 0) / 60, 0);
     const drillMin = drills.reduce((s, d) => s + d.answered, 0); // ~1 minute a question
+    const focusMin = focus.reduce((s, f) => s + f.focusedSeconds / 60, 0);
     const drillAnswered = drills.reduce((s, d) => s + d.answered, 0);
     const drillCorrect = drills.reduce((s, d) => s + d.correct, 0);
     const days = new Set<string>();
-    for (const d of [...tasks.map((t) => t.completedAt), ...quizzes.map((q) => q.completedAt), ...drills.map((d) => d.createdAt)]) {
+    for (const d of [...tasks.map((t) => t.completedAt), ...quizzes.map((q) => q.completedAt), ...drills.map((d) => d.createdAt), ...focus.map((f) => f.startedAt)]) {
       if (d) days.add(lagosDate(d));
     }
 
@@ -124,14 +132,15 @@ export class WeeklyReportService {
       topicScores[`${m.subjectKey}|${m.topic}`] = Math.round(m.score * 10) / 10;
     }
 
-    const studyMinutes = Math.round(taskMin + quizMin + drillMin);
+    const studyMinutes = Math.round(taskMin + quizMin + drillMin + focusMin);
     const quizAvg = quizzes.length ? Math.round(quizzes.reduce((s, q) => s + (q.percentage || 0), 0) / quizzes.length) : null;
     const isCurrent = weekStart === currentWeekStart();
     const stats: StoredStats = {
       weekStart,
       weekEnd: addDays(weekStart, 6),
       studyMinutes,
-      minutesBreakdown: { tasks: Math.round(taskMin), quizzes: Math.round(quizMin), drills: Math.round(drillMin) },
+      minutesBreakdown: { tasks: Math.round(taskMin), quizzes: Math.round(quizMin), drills: Math.round(drillMin), focus: Math.round(focusMin) },
+      focusSessions: focus.length,
       tasksCompleted: tasks.length,
       quizzesTaken: quizzes.length,
       quizAvg,
@@ -306,13 +315,14 @@ export class WeeklyReportService {
   /** Students with any study activity in the week. */
   private async activeStudentIds(weekStart: string): Promise<string[]> {
     const { start, end } = weekRange(weekStart);
-    const [tasks, quizzes, drills, mastery] = await Promise.all([
+    const [tasks, quizzes, drills, mastery, focus] = await Promise.all([
       this.prisma.studyTask.findMany({ where: { completed: true, completedAt: { gte: start, lt: end } }, distinct: ['userId'], select: { userId: true } }),
       this.prisma.quiz.findMany({ where: { completed: true, completedAt: { gte: start, lt: end } }, distinct: ['userId'], select: { userId: true } }),
       this.prisma.drillSession.findMany({ where: { createdAt: { gte: start, lt: end } }, distinct: ['userId'], select: { userId: true } }),
       this.prisma.topicMastery.findMany({ where: { lastPracticedAt: { gte: start, lt: end } }, distinct: ['userId'], select: { userId: true } }),
+      this.prisma.focusSession.findMany({ where: { startedAt: { gte: start, lt: end }, focusedSeconds: { gt: 0 } }, distinct: ['userId'], select: { userId: true } }),
     ]);
-    return Array.from(new Set([...tasks, ...quizzes, ...drills, ...mastery].map((r) => r.userId)));
+    return Array.from(new Set([...tasks, ...quizzes, ...drills, ...mastery, ...focus].map((r) => r.userId)));
   }
 
   /** Monday 07:00 Lagos: last week's reports. */

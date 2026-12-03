@@ -126,11 +126,19 @@ export class AdaptivePlanService {
       }),
       this.autoRescheduleInfo(userId),
     ]);
+    const smartRebuildAvailable = await this.hasSmartPlanData(userId, Boolean(plan));
 
     const weekDone = weekTasks.filter((t) => t.completed).length;
     const stuck = missed.filter((t) => t.rescheduleCount >= MAX_RESCHEDULES);
     const sorted = todayTasks.map((t) => this.taskView(t, today));
     const nowMin = lagosMinutesOf(now);
+    const missedDays = new Set(missed.map((t) => t.date.toISOString().slice(0, 10))).size;
+    const daysToExam = examDay ? daysBetween(today, examDay) : null;
+    // Catch-up (compress missed work before the exam) once the student has fallen behind.
+    const catchUpSuggested =
+      Boolean(plan) &&
+      missed.length > 0 &&
+      (missedDays >= 2 || missed.length >= 3 || (daysToExam !== null && daysToExam >= 0 && daysToExam <= 14));
     const nextTask =
       sorted.find((t) => !t.completed && t.startTime && lagosMinutesOf(new Date(t.startTime)) >= nowMin) ||
       sorted.find((t) => !t.completed) ||
@@ -145,7 +153,7 @@ export class AdaptivePlanService {
             planName: plan.planName,
             examDate: plan.examDate,
             examDay,
-            daysToExam: examDay ? daysBetween(today, examDay) : null,
+            daysToExam,
             progress: plan.studyProgress,
           }
         : null,
@@ -165,7 +173,24 @@ export class AdaptivePlanService {
       autoReschedule: info.auto,
       rescheduleMode: info.auto ? 'auto' : 'manual',
       tier: info.tier,
+      missedDays,
+      catchUpSuggested,
+      /** Catch-up is free for personal-plan / unlimited users (else 'smart_reschedule'). */
+      catchUpFree: info.auto,
+      smartRebuildAvailable,
     };
+  }
+
+  /** Is there anything a smart rebuild can plan around (practice, exam tracks, subjects, notes or a plan)? */
+  private async hasSmartPlanData(userId: string, hasPlan: boolean) {
+    if (hasPlan) return true;
+    const [m, e, s, n] = await Promise.all([
+      this.prisma.topicMastery.count({ where: { userId } }),
+      this.prisma.examTrackEnrollment.count({ where: { userId } }),
+      this.prisma.studySubject.count({ where: { userId } }),
+      this.prisma.note.count({ where: { userId } }),
+    ]).catch(() => [0, 0, 0, 0]);
+    return m + e + s + n > 0;
   }
 
   // ---------------------------------------------------------------------------

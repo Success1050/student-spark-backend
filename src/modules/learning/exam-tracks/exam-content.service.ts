@@ -241,6 +241,10 @@ ${avoid ? `- Do NOT repeat these existing questions:\n${avoid}\n` : ''}JSON: {"q
     const seen = new Set(existing.flatMap((r) => r.questions.map((q) => MasteryService.fingerprint(q.prompt))));
     const list = wants.map((w, i) => `${i + 1}. ${w.topic} (${w.count})`).join('\n');
     const total = wants.reduce((n, w) => n + w.count, 0);
+    // Show the AI what already exists so it writes NEW questions instead of near-copies.
+    const avoid = existing
+      .flatMap((r) => r.questions.map((q) => String(q.prompt || '').replace(/\s+/g, ' ').slice(0, 70)))
+      .slice(-60);
     const raw = await this.openai.chatCompletion({
       taskType: 'QUIZ',
       temperature: 0.7,
@@ -252,7 +256,9 @@ RULES
 - Match the real exam's style. Exactly 4 options, one correct, distractors plausible. No "all/none of the above".
 - Plain text; powers as x^2, roots as sqrt(). "answer" = 0-based index of the correct option.
 - "t" = the topic number from the list. "explanation": why it is correct / the working, max 35 words.
-JSON: {"questions":[{"t":1,"q":"...","options":["A","B","C","D"],"answer":0,"explanation":"..."}]}`,
+JSON: {"questions":[{"t":1,"q":"...","options":["A","B","C","D"],"answer":0,"explanation":"..."}]}${
+        avoid.length ? `\nDo NOT repeat or lightly reword any of these existing questions (test different facts, numbers and angles):\n- ${avoid.join('\n- ')}` : ''
+      }`,
     });
     const valid = validateQuestions(parseJson(raw)?.questions, seen);
     const byTopic = new Map<string, PoolQuestion[]>();
@@ -275,6 +281,37 @@ JSON: {"questions":[{"t":1,"q":"...","options":["A","B","C","D"],"answer":0,"exp
   }
 
   // ---------------------------------------------------------------- university courses
+
+  /**
+   * AI topic list for a subject of a school exam that isn't in our built-in syllabus
+   * (e.g. WAEC Further Mathematics, Civic Education). Generated once and shared. Null if not a real subject.
+   */
+  async generateExamSubjectTopics(examLabel: string, subject: string): Promise<{ topic: string; weight: number }[] | null> {
+    return this.once(`examsubject|${examLabel}|${subject.toLowerCase()}`, async () => {
+      const raw = await this.openai.chatCompletion({
+        taskType: 'QUIZ',
+        temperature: 0.3,
+        maxTokens: 900,
+        systemPrompt: SYSTEM,
+        userPrompt: `A Nigerian student is preparing for ${examLabel} in this subject: "${subject}".
+If this is not a real ${examLabel} subject (or any real school subject), reply {"valid":false}.
+Otherwise list the 12-25 main syllabus topics for ${examLabel} ${subject}, in teaching order. "weight" = exam importance 1-3. Topic names max 8 words.
+JSON: {"valid":true,"topics":[{"topic":"...","weight":2}]}`,
+      });
+      const p = parseJson(raw);
+      if (p?.valid === false) return null;
+      const seen = new Set<string>();
+      const topics: { topic: string; weight: number }[] = [];
+      for (const t of Array.isArray(p?.topics) ? p.topics : []) {
+        const topic = clean(t?.topic, 90).replace(/^\d+[.)]\s*/, '');
+        if (topic.length < 3 || seen.has(topic.toLowerCase())) continue;
+        seen.add(topic.toLowerCase());
+        const w = Math.round(Number(t?.weight));
+        topics.push({ topic, weight: w >= 1 && w <= 3 ? w : 2 });
+      }
+      return topics.length >= 5 ? topics.slice(0, 25) : null;
+    });
+  }
 
   /** AI topic list for a university course. Returns null when the course doesn't look real. */
   async generateCourseTopics(course: string): Promise<{ topic: string; weight: number }[] | null> {

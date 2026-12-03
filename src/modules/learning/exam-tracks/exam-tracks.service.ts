@@ -328,15 +328,19 @@ export class ExamTracksService implements OnModuleInit {
    */
   async addCourse(userId: string, dto: { course?: string; examCode?: string }) {
     const meta = this.requireExam(dto.examCode || 'UNIVERSITY');
-    if (meta.syllabusFrom !== 'AI') throw new BadRequestException('Courses are only for university tracks.');
-    const name = normalizeCourseName(dto.course);
-    if (name.length < 3) throw new BadRequestException('Type your course, e.g. "BIO101 Introductory Biology".');
+    const isCourse = meta.syllabusFrom === 'AI';
+    // University: a course ("BIO101 Introductory Biology"). School exams: any subject the student
+    // takes that isn't in the built-in list (e.g. "Further Mathematics", "Civic Education").
+    const name = isCourse ? normalizeCourseName(dto.course) : titleCase(clean(dto.course, 60));
+    if (name.length < 3) {
+      throw new BadRequestException(isCourse ? 'Type your course, e.g. "BIO101 Introductory Biology".' : 'Type the subject, e.g. "Further Mathematics".');
+    }
 
     const enrollment = await this.prisma.examTrackEnrollment.findUnique({
       where: { userId_examCode: { userId, examCode: meta.code } },
     });
     if (enrollment && enrollment.subjects.length >= meta.maxSubjects && !enrollment.subjects.some((s) => s.toLowerCase() === name.toLowerCase())) {
-      throw new BadRequestException(`You can track up to ${meta.maxSubjects} courses. Remove one first.`);
+      throw new BadRequestException(`You can track up to ${meta.maxSubjects} ${isCourse ? 'courses' : 'subjects'}. Remove one first.`);
     }
 
     let subject = (
@@ -351,9 +355,14 @@ export class ExamTracksService implements OnModuleInit {
       const use = await this.premium.consume(userId, 'exam_practice');
       creditsSpent = use.creditsSpent;
       try {
-        const topics = await this.content.generateCourseTopics(name);
+        const topics = isCourse
+          ? await this.content.generateCourseTopics(name)
+          : await this.content.generateExamSubjectTopics(meta.name, name);
         if (!topics) {
-          throw new BadRequestException({ code: 'COURSE_UNKNOWN', message: `"${name}" doesn't look like a course. Check the name and try again.` });
+          throw new BadRequestException({
+            code: 'COURSE_UNKNOWN',
+            message: `"${name}" doesn't look like a ${isCourse ? 'course' : `${meta.name} subject`}. Check the name and try again.`,
+          });
         }
         await this.prisma.syllabusTopic.createMany({
           data: topics.map((t, i) => ({ examCode: meta.code, subject: name, topic: t.topic, orderIndex: i, weight: t.weight })),

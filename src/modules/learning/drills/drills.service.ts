@@ -17,6 +17,7 @@ import {
   addDays,
   currentWeekStart,
   liveStreak,
+  mondayOf,
   normalizeQuestion,
   questionList,
   splitSubjectKey,
@@ -55,6 +56,12 @@ export class DrillsService {
     private readonly premium: PremiumStudyService,
     private readonly openai: OpenAiService,
   ) {}
+
+  /** Paid plans (or free-launch unlimited) get one forgiven missed day a week. */
+  private async canFreeze(userId: string): Promise<boolean> {
+    const t = await this.premium.tierOf(userId).catch(() => null);
+    return Boolean(t && (t.unlimited || t.tier !== 'free'));
+  }
 
   // ───────────────────────────── views ─────────────────────────────
 
@@ -104,7 +111,7 @@ export class DrillsService {
     const date = lagosDate();
     const [session, user, dueCount, access] = await Promise.all([
       this.prisma.drillSession.findFirst({ where: { userId, date, kind: 'DAILY' }, orderBy: { createdAt: 'desc' } }),
-      this.prisma.user.findUnique({ where: { id: userId }, select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true, streakFreezeWeek: true } }),
       this.prisma.reviewItem.count({ where: { userId, dueAt: { lte: new Date() } } }),
       this.featureAccess(userId, 'spark_drill'),
     ]);
@@ -114,7 +121,7 @@ export class DrillsService {
       session: session ? await this.sessionView(session) : null,
       doneToday: Boolean(session?.completedAt),
       dueCount,
-      streak: liveStreak(user, date),
+      streak: liveStreak(user, date, await this.canFreeze(userId)),
       longestStreak: user?.longestDrillStreak ?? 0,
       access,
     };
@@ -519,19 +526,34 @@ Reply ONLY with JSON: {"questions":[{"prompt":"...","options":["...","...","..."
     const xp = session.correct * XP_PER_CORRECT + XP_COMPLETE_BONUS;
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true },
+      select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true, streakFreezeWeek: true },
     });
     let streak = liveStreak(user ?? null);
     let longest = user?.longestDrillStreak ?? 0;
     let streakExtended = false;
     let isNewBest = false;
+    let freezeUsed = false;
 
     if (done.count > 0) {
       const data: Record<string, unknown> = { xpPoints: { increment: xp } };
       if (session.kind === 'DAILY' && user) {
         const last = user.lastDrillDate;
         if (!last || last < session.date) {
-          streak = last === addDays(session.date, -1) ? user.drillStreak + 1 : 1;
+          if (last === addDays(session.date, -1)) {
+            streak = user.drillStreak + 1;
+          } else {
+            streak = 1;
+            // Streak protection (personal paid plans): exactly one missed Lagos day, one freeze a week.
+            const freezeWeek = mondayOf(session.date);
+            if (last === addDays(session.date, -2) && user.drillStreak > 0 && user.streakFreezeWeek !== freezeWeek) {
+              const tier = await this.premium.tierOf(userId).catch(() => null);
+              if (tier && (tier.tier !== 'free' || tier.unlimited)) {
+                streak = user.drillStreak + 1;
+                freezeUsed = true;
+                data.streakFreezeWeek = freezeWeek;
+              }
+            }
+          }
           streakExtended = true;
           if (streak > longest) {
             longest = streak;
@@ -556,9 +578,11 @@ Reply ONLY with JSON: {"questions":[{"prompt":"...","options":["...","...","..."
         longestStreak: longest,
         streakExtended,
         isNewBest,
+        freezeUsed,
         topic: session.topic,
-        message:
-          accuracy === 100
+        message: freezeUsed
+          ? `Streak saved! 🧊 Your plan's weekly streak freeze covered the day you missed. ${streak}-day streak.`
+          : accuracy === 100
             ? 'Perfect drill! 🔥'
             : accuracy >= 60
               ? 'Nice work, keep the streak alive!'
@@ -578,7 +602,7 @@ Reply ONLY with JSON: {"questions":[{"prompt":"...","options":["...","...","..."
 
     const [readiness, user, quizzes, drills, tasks, mastery] = await Promise.all([
       this.mastery.readiness(userId),
-      this.prisma.user.findUnique({ where: { id: userId }, select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true } }),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { drillStreak: true, longestDrillStreak: true, lastDrillDate: true, streakFreezeWeek: true } }),
       this.prisma.quiz.findMany({
         where: { userId, completed: true, completedAt: { gte: from } },
         select: { completedAt: true, percentage: true, timeSpentSeconds: true },
@@ -645,20 +669,25 @@ Reply ONLY with JSON: {"questions":[{"prompt":"...","options":["...","...","..."
       for (const t of syllabus) if (!have.has(t.topic.toLowerCase())) list.push({ topic: t.topic, score: 0, attempts: 0, practised: false, lastPracticedAt: null });
     }
 
+    // Focus-timer minutes this Lagos week count as study time too.
+    const focusAgg = await this.prisma.focusSession
+      .aggregate({ where: { userId, startedAt: { gte: new Date(`${thisWeek}T00:00:00+01:00`) }, status: { not: 'RUNNING' } }, _sum: { focusedSeconds: true } })
+      .catch(() => null);
+    const focusMin = (focusAgg?._sum.focusedSeconds || 0) / 60;
     return {
       success: true,
       subjects: readiness.subjects,
       dueReviewCount: readiness.dueReviewCount,
       topics,
-      streak: liveStreak(user),
+      streak: liveStreak(user, lagosDate(), await this.canFreeze(userId)),
       longestStreak: user?.longestDrillStreak ?? 0,
       lastDrillDate: user?.lastDrillDate ?? null,
       doneToday: user?.lastDrillDate === lagosDate(),
       trend,
       thisWeek: {
         weekStart: thisWeek,
-        studyMinutes: Math.round(taskMin + quizMin + drillMin),
-        breakdown: { tasks: Math.round(taskMin), quizzes: Math.round(quizMin), drills: Math.round(drillMin) },
+        studyMinutes: Math.round(taskMin + quizMin + drillMin + focusMin),
+        breakdown: { tasks: Math.round(taskMin), quizzes: Math.round(quizMin), drills: Math.round(drillMin), focus: Math.round(focusMin) },
       },
     };
   }

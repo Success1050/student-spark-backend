@@ -11,6 +11,8 @@ import { ExamTracksModule } from './exam-tracks/exam-tracks.module.js';
 import { DrillsModule } from './drills/drills.module.js';
 import { NoteStudyModule } from './note-study/note-study.module.js';
 import { PqPlanModule } from './pq-plan/pq-plan.module.js';
+import { FocusModule } from './focus/focus.module.js';
+import { StudyHubModule } from './study-hub/study-hub.module.js';
 
 /** Premium study access for the app (lock badges, "uses N credits", plan prompts). */
 @Controller('learning')
@@ -57,7 +59,7 @@ export class SuperAdminPremiumStudyController {
 
 @Global()
 @Module({
-  imports: [ExamTracksModule, DrillsModule, NoteStudyModule, PqPlanModule],
+  imports: [ExamTracksModule, DrillsModule, NoteStudyModule, PqPlanModule, FocusModule, StudyHubModule],
   controllers: [LearningController, SuperAdminPremiumStudyController],
   providers: [PremiumStudyService, MasteryService],
   exports: [PremiumStudyService, MasteryService],
