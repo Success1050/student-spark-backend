@@ -3,6 +3,7 @@ import { PrismaService } from '../../../database/prisma.service.js';
 import { OpenAiService } from '../../ai/services/openai.service.js';
 import { MasteryService, subjectKeyOf } from '../mastery.service.js';
 import { PremiumStudyService } from '../premium-study.service.js';
+import { NotificationsService } from '../../notifications/notifications.service.js';
 import {
   normalizePqQuestions,
   PQ_QUESTIONS_KEY,
@@ -30,6 +31,8 @@ const yearOf = (raw?: string | null): string | null => {
   return m ? m[0] : null;
 };
 
+/** Hidden record holding a background search's charge (for refunds). */
+const PQ_JOB_KEY = '__find_job__';
 const topicKey = (name: string) => name.toLowerCase().replace(/\s+/g, ' ').trim();
 
 /**
@@ -45,6 +48,7 @@ export class PqStudyService {
     private readonly openAi: OpenAiService,
     private readonly premium: PremiumStudyService,
     private readonly mastery: MasteryService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -92,6 +96,7 @@ export class PqStudyService {
         questions: doc?.questions || [],
         source: doc?.source || null,
         isOwner: pq.userId === userId,
+        analyzed: pq.analyzed,
         createdAt: pq.createdAt,
       };
     }
@@ -139,6 +144,7 @@ export class PqStudyService {
 
   async listPapers(userId: string) {
     if (!userId) return { success: true, papers: [] };
+    await this.sweepStaleSearches(userId).catch(() => undefined);
     const schoolId = await this.userSchoolId(userId);
     const papers = await this.prisma.pastQuestion.findMany({
       where: this.accessibleWhere(userId, schoolId),
@@ -157,7 +163,7 @@ export class PqStudyService {
     for (const d of docs) {
       if (d.questionKey === PQ_QUESTIONS_KEY) {
         qCount.set(d.pastQuestionId, ((d.answerJson as any)?.questions || []).length);
-      } else {
+      } else if (d.questionKey !== PQ_JOB_KEY) {
         answerCount.set(d.pastQuestionId, (answerCount.get(d.pastQuestionId) || 0) + 1);
       }
     }
@@ -169,6 +175,8 @@ export class PqStudyService {
         subject: p.subject,
         year: p.year,
         isMine: p.userId === userId,
+        /** "Find a paper online" still searching in the background. */
+        processing: !p.analyzed && p.userId === userId && Date.now() - p.createdAt.getTime() < 10 * 60 * 1000,
         questionCount: qCount.get(p.id) || 0,
         modelAnswersReady: answerCount.get(p.id) || 0,
         topTopics: p.topics.map((t) => ({ name: t.name, probability: t.probability })),
@@ -180,7 +188,7 @@ export class PqStudyService {
   async getPaper(userId: string, paperId: string) {
     const paper = await this.resolvePaper(userId, paperId);
     const cached = await this.prisma.pqModelAnswer.findMany({
-      where: { pastQuestionId: paper.id, questionKey: { not: PQ_QUESTIONS_KEY } },
+      where: { pastQuestionId: paper.id, questionKey: { notIn: [PQ_QUESTIONS_KEY, PQ_JOB_KEY] } },
       select: { questionKey: true },
     });
     const ready = new Set(cached.map((c) => c.questionKey));
@@ -194,10 +202,13 @@ export class PqStudyService {
         createdAt: paper.createdAt.toISOString(),
         questions: paper.questions.map((q) => ({ ...q, hasModelAnswer: ready.has(q.key) })),
         questionsAvailable: paper.questions.length > 0,
+        processing: (paper as any).analyzed === false,
         hint:
           paper.questions.length > 0
             ? null
-            : 'This paper was added before per-question view existed. Scan it again to get model answers and self-marking.',
+            : (paper as any).analyzed === false
+              ? 'Still searching the web for this paper. We will notify you when it is ready.'
+              : 'This paper was added before per-question view existed. Scan it again to get model answers and self-marking.',
       },
     };
   }
@@ -356,8 +367,47 @@ Rules: keep question text faithful (fix obvious OCR errors only); "number" as pr
     }
 
     const { usageId } = await this.premium.consume(userId, 'pq_find');
+    const label = `${examBody.replace(/_/g, '-')} ${subject} ${year}${paperType ? ` ${paperType}` : ''}${courseOrSchool ? ` (${courseOrSchool})` : ''}`;
+    // A "Searching..." paper appears in My Papers at once; the search runs in the background.
+    const placeholder = await this.prisma.pastQuestion.create({
+      data: {
+        userId,
+        schoolId: await this.userSchoolId(userId),
+        title: `Searching: ${label}…`.slice(0, 160),
+        subject: subject.slice(0, 160),
+        year: year.slice(0, 40),
+        analyzed: false,
+      },
+    });
+    // Remember the charge so a restart mid-search can still refund it.
+    await this.prisma.pqModelAnswer
+      .create({ data: { pastQuestionId: placeholder.id, questionKey: PQ_JOB_KEY, answerJson: { usageId, label } as any } })
+      .catch(() => undefined);
+    void this.runFindJob(userId, placeholder.id, usageId, { label, subject, year, cacheSubject });
+    return {
+      success: true,
+      queued: true,
+      found: null,
+      paperId: placeholder.id,
+      message: `Searching the web for ${label}. Keep using the app: we'll notify you when it's ready (usually under a minute).`,
+    };
+  }
+
+  /** Background part of "Find a paper online". Fills the placeholder paper, or removes it and refunds. */
+  private async runFindJob(
+    userId: string,
+    paperId: string,
+    usageId: string,
+    job: { label: string; subject: string; year: string; cacheSubject: string },
+  ) {
+    const { label, subject, year, cacheSubject } = job;
+    const fail = async (message: string) => {
+      await this.premium.rollback(usageId);
+      await this.prisma.pqModelAnswer.deleteMany({ where: { pastQuestionId: paperId } }).catch(() => undefined);
+      await this.prisma.pastQuestion.delete({ where: { id: paperId } }).catch(() => undefined);
+      this.notifyFind(userId, `Couldn't find ${label}`, message, null);
+    };
     try {
-      const label = `${examBody.replace(/_/g, '-')} ${subject} ${year}${paperType ? ` ${paperType}` : ''}${courseOrSchool ? ` (${courseOrSchool})` : ''}`;
       const { text, sources } = await this.openAi.webSearchCompletion({
         taskType: 'RESEARCH',
         systemPrompt: `You find REAL Nigerian past exam papers on the web for students (WAEC, NECO, JAMB/UTME, NABTEB, BECE, Post-UTME, university exams).
@@ -372,17 +422,11 @@ Include up to 40 questions (keep each question complete; stop early rather than 
       });
       const parsed = this.openAi.cleanJsonOutput<any>(text, {});
       const questions = normalizePqQuestions(parsed?.questions, subject);
-      // Must be grounded in real pages. Full papers are often copyrighted, so the AI may only quote
-      // some questions: keep partial sets (3+) and always give the links to the full paper.
       if (!parsed?.found || !sources.length || questions.length < 3) {
-        await this.premium.rollback(usageId);
-        return {
-          success: false,
-          found: false,
-          message:
-            `We couldn't find the ${label} paper online${parsed?.reason ? ` (${String(parsed.reason).slice(0, 160)})` : ''}. ` +
-            'You were not charged. Try another year, or scan the paper if you have it.',
-        };
+        await fail(
+          `We couldn't find the ${label} paper online${parsed?.reason ? ` (${String(parsed.reason).slice(0, 140)})` : ''}. You were not charged. Try another year, or scan the paper if you have it.`,
+        );
+        return;
       }
       const topics = (Array.isArray(parsed.topics) ? parsed.topics : [])
         .map((t: any) => ({ name: String(t?.name || '').trim().slice(0, 120), probability: Math.max(1, Math.min(100, Number(t?.probability) || 60)) }))
@@ -392,28 +436,74 @@ Include up to 40 questions (keep each question complete; stop early rather than 
       const title = `${String(parsed.title || label).slice(0, 140)}${partial ? ' (partial)' : ''}`;
       await this.prisma.topicContent
         .create({
-          data: {
-            examCode: 'PQ_WEB',
-            subject: cacheSubject,
-            topic: year,
-            kind: 'PQ_PAPER',
-            contentJson: { title, subject, questions, topics, sources } as any,
-          },
+          data: { examCode: 'PQ_WEB', subject: cacheSubject, topic: year, kind: 'PQ_PAPER', contentJson: { title, subject, questions, topics, sources } as any },
         })
         .catch(() => undefined);
-      const saved = await this.saveFoundPaper(userId, title, subject, year, questions, topics, sources, false);
-      return {
-        ...saved,
-        partial,
-        message: partial
-          ? `Found ${questions.length} questions from the ${label} paper. The full paper is at the source links (some sites only publish part of it for free).`
-          : `Found ${questions.length} questions from the ${label} paper.`,
-      };
+      await this.fillPaper(paperId, title, sources, questions, topics);
+      this.notifyFind(
+        userId,
+        `Past paper ready: ${title}`,
+        partial
+          ? `${questions.length} questions found. The full paper is at the source links.`
+          : `${questions.length} questions are ready to practise.`,
+        paperId,
+      );
     } catch (err) {
       this.logger.warn(`PQ find failed for ${userId}: ${(err as Error)?.message}`);
-      await this.premium.rollback(usageId);
-      if (err instanceof BadRequestException) throw err;
-      throw new BadRequestException("Searching for that paper failed. You were not charged — please try again.");
+      await fail(`Searching for ${label} failed. You were not charged. Please try again.`);
+    }
+  }
+
+  /** Turn the placeholder into the real paper (questions, topics, sources). */
+  private async fillPaper(
+    paperId: string,
+    title: string,
+    sources: Array<{ url: string; title: string }>,
+    questions: StoredPqQuestion[],
+    topics: Array<{ name: string; probability: number }>,
+  ) {
+    await this.prisma.pastQuestion.update({
+      where: { id: paperId },
+      data: { title, analyzed: true, fileUrl: sources[0]?.url || null },
+    });
+    if (topics.length) {
+      await this.prisma.pastQuestionTopic.createMany({
+        data: topics.map((t) => ({ pastQuestionId: paperId, name: t.name, probability: t.probability })),
+      });
+    }
+    await this.prisma.pqModelAnswer.deleteMany({ where: { pastQuestionId: paperId, questionKey: PQ_JOB_KEY } }).catch(() => undefined);
+    const doc: StoredPqQuestionsDoc = { questions, source: 'WEB', sources, extractedAt: new Date().toISOString() };
+    await this.prisma.pqModelAnswer.create({
+      data: { pastQuestionId: paperId, questionKey: PQ_QUESTIONS_KEY, answerJson: doc as unknown as object },
+    });
+  }
+
+  private notifyFind(userId: string, title: string, body: string, paperId: string | null) {
+    void this.notifications
+      .dispatchNotification({
+        userId,
+        title,
+        body,
+        category: 'ACADEMIC',
+        deepLink: paperId ? `/pqStudy?pastQuestionId=${paperId}` : '/pqStudy',
+        dataJson: { type: 'PQ_FIND', paperId },
+        channels: { inApp: true, push: true, email: false },
+      } as any)
+      .catch(() => undefined);
+  }
+
+  /** Searches lost to a server restart: refund and remove them. */
+  private async sweepStaleSearches(userId: string) {
+    const stale = await this.prisma.pastQuestion.findMany({
+      where: { userId, analyzed: false, createdAt: { lt: new Date(Date.now() - 10 * 60 * 1000) } },
+      select: { id: true },
+    });
+    for (const p of stale) {
+      const job = await this.prisma.pqModelAnswer.findFirst({ where: { pastQuestionId: p.id, questionKey: PQ_JOB_KEY } });
+      const usageId = (job?.answerJson as any)?.usageId;
+      if (usageId) await this.premium.rollback(usageId).catch(() => undefined);
+      await this.prisma.pqModelAnswer.deleteMany({ where: { pastQuestionId: p.id } }).catch(() => undefined);
+      await this.prisma.pastQuestion.delete({ where: { id: p.id } }).catch(() => undefined);
     }
   }
 
