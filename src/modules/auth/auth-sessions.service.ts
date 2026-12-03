@@ -112,6 +112,8 @@ export class AuthSessionsService {
     ]);
     if (user?.schoolId) tenants.add(user.schoolId);
     await this.prisma.authSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now, revokedReason: reason } });
+    // A password reset also forgets remembered devices (the next sign-in asks for a code again where required).
+    await this.prisma.trustedDevice.deleteMany({ where: { userId } }).catch(() => undefined);
     await this.prisma.authSession.createMany({
       data: [...tenants].map((tenantKey) => ({ userId, tenantKey, revokedAt: now, revokedReason: reason, deviceLabel: 'marker' })),
     });

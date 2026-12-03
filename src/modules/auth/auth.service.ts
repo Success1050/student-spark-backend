@@ -9,7 +9,7 @@ import axios from 'axios';
 import * as bcrypt from 'bcryptjs';
 import { SignJWT, createRemoteJWKSet, jwtVerify } from 'jose';
 import { requireDeliverableEmail } from '../../common/utils/credentials.util.js';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   FirstLoginChangePasswordDto,
@@ -317,6 +317,94 @@ export class AuthService {
     return `${masked}@${parts[1]}`;
   }
 
+  /** Full user record needed to build a session. */
+  private loadSignInUser(userId: string) {
+    return this.prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        memberships: { include: { school: true } },
+        school: true,
+        studentProfile: true,
+        teacherProfile: true,
+      },
+    });
+  }
+
+  private deviceHash(userId: string, deviceId?: string | null) {
+    const id = String(deviceId || '').trim();
+    if (id.length < 16 || id.length > 200) return null;
+    return createHash('sha256').update(`${id}:${userId}`).digest('hex');
+  }
+
+  /**
+   * When is the email code needed?
+   * - Admins / bursars (and super admins): on any device not remembered in the last 30 days.
+   * - Students, teachers, parents in a school: only if the school turned "require login code" on,
+   *   and then only on a device not remembered in the last 90 days. Otherwise password only.
+   * - Independent learners: on a device not remembered in the last 90 days.
+   */
+  private async codeOrSignIn(userId: string, membershipId: string | null, deviceId?: string | null) {
+    const user = await this.loadSignInUser(userId);
+    if (!user) throw new UnauthorizedException('Invalid email or password');
+    const membership =
+      user.memberships?.find((m: any) => m.id === membershipId) ||
+      user.memberships?.find((m: any) => m.isDefault) ||
+      user.memberships?.[0] ||
+      null;
+    const school: any = membership?.school || user.school || null;
+    const role = String(membership?.role || user.role || '').toUpperCase();
+    const privileged = ['SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN'].includes(role);
+
+    let needsCode: boolean;
+    if (privileged) needsCode = !(await this.isTrustedDevice(user.id, school?.id, deviceId));
+    else if (school) needsCode = Boolean(school.requireLoginCode) && !(await this.isTrustedDevice(user.id, school.id, deviceId));
+    else needsCode = !(await this.isTrustedDevice(user.id, null, deviceId));
+
+    if (needsCode) return this.generateAndSendLoginOtp(user, membership?.id || membershipId || null);
+    await this.trustDevice(user.id, membership?.id || membershipId, user, deviceId, true);
+    return this.issueSignIn(user, membership?.id || membershipId || null);
+  }
+
+  private async isTrustedDevice(userId: string, schoolId: string | null | undefined, deviceId?: string | null) {
+    const hash = this.deviceHash(userId, deviceId);
+    if (!hash) return false;
+    const row = await this.prisma.trustedDevice
+      .findUnique({ where: { userId_tenantKey_deviceHash: { userId, tenantKey: schoolId || 'personal', deviceHash: hash } } })
+      .catch(() => null);
+    return Boolean(row && row.expiresAt.getTime() > Date.now());
+  }
+
+  /** Remember a device (after a correct code), or just refresh it (touchOnly) on a password-only sign-in. */
+  private async trustDevice(userId: string, membershipId: string | null, user: any, deviceId?: string | null, touchOnly = false) {
+    const hash = this.deviceHash(userId, deviceId);
+    if (!hash) return;
+    const membership = user?.memberships?.find((m: any) => m.id === membershipId) || user?.memberships?.find((m: any) => m.isDefault) || null;
+    const schoolId = membership?.schoolId || user?.schoolId || null;
+    const role = String(membership?.role || user?.role || '').toUpperCase();
+    const days = ['SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN'].includes(role) ? 30 : 90;
+    const tenantKey = schoolId || 'personal';
+    const where = { userId_tenantKey_deviceHash: { userId, tenantKey, deviceHash: hash } };
+    try {
+      if (touchOnly) {
+        await this.prisma.trustedDevice.updateMany({ where: { userId, tenantKey, deviceHash: hash }, data: { lastUsedAt: new Date() } });
+        return;
+      }
+      const expiresAt = new Date(Date.now() + days * 86_400_000);
+      await this.prisma.trustedDevice.upsert({
+        where,
+        update: { expiresAt, lastUsedAt: new Date() },
+        create: { userId, tenantKey, deviceHash: hash, expiresAt },
+      });
+    } catch {
+      // remembering a device is a convenience; never block sign-in
+    }
+  }
+
+  /** Forget every remembered device (e.g. password reset). */
+  async forgetDevices(userId: string) {
+    await this.prisma.trustedDevice.deleteMany({ where: { userId } }).catch(() => undefined);
+  }
+
   private async generateAndSendLoginOtp(
     user: { id: string; email: string; fullName: string | null },
     membershipId: string | null = null,
@@ -352,21 +440,15 @@ export class AuthService {
     void this.emailProvider
       .sendEmail({
         to: user.email,
-        subject: `🔑 ${code} is your StudentSpark Verification Code`,
-        html: `
-          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 16px; background-color: #ffffff;">
-            <div style="text-align: center; margin-bottom: 20px;">
-              <h2 style="color: #4f46e5; margin: 0; font-size: 24px; font-weight: 800;">StudentSpark 2.0</h2>
-              <p style="color: #64748b; font-size: 13px; margin-top: 4px;">Smart Multi-Tenant Academic Platform</p>
-            </div>
-            <p style="color: #1e293b; font-size: 15px; line-height: 22px;">Hello <b>${user.fullName || 'Scholar'}</b>,</p>
-            <p style="color: #334155; font-size: 14px; line-height: 20px;">Use the 6-digit verification code below to complete your secure sign-in:</p>
-            <div style="background: #f8fafc; border: 1.5px dashed #6366f1; border-radius: 12px; padding: 18px; text-align: center; margin: 24px 0;">
-              <span style="font-size: 34px; font-weight: 800; letter-spacing: 8px; color: #4338ca; font-family: monospace;">${code}</span>
-            </div>
-            <p style="color: #64748b; font-size: 12px; line-height: 18px; text-align: center;">This code will expire in <b>10 minutes</b>. Never share this code with anyone.</p>
-          </div>
-        `,
+        subject: `Your StudentSpark code: ${code}`,
+        // Short and plain on purpose (no emoji, images or links): this keeps codes out of spam folders.
+        html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;color:#111;max-width:420px">
+<p>Hello ${user.fullName || 'there'},</p>
+<p>Your StudentSpark sign-in code is:</p>
+<p style="font-size:28px;font-weight:bold;letter-spacing:6px;margin:16px 0">${code}</p>
+<p>It expires in 10 minutes. If you did not try to sign in, you can ignore this email.</p>
+<p>StudentSpark</p>
+</div>`,
       })
       .catch((err) => {
         console.warn(`[OTP] Email delivery failed for ${user.email}`, err?.message);
@@ -428,7 +510,7 @@ export class AuthService {
       this.assertSchoolNotSuspended(chosenMembership?.school || user.school);
     }
 
-    return this.generateAndSendLoginOtp(user, chosenMembership?.id || null);
+    return this.codeOrSignIn(user.id, chosenMembership?.id || null, dto.deviceId);
   }
 
   async verifyLoginOtp(dto: VerifyLoginOtpDto) {
@@ -482,10 +564,16 @@ export class AuthService {
       data: { isUsed: true },
     });
 
-    const targetUser = otpRecord.user;
+    // Remember this device so the next sign-in here doesn't need a code.
+    await this.trustDevice(otpRecord.user.id, otpRecord.membershipId, otpRecord.user, dto.deviceId);
+    return this.issueSignIn(otpRecord.user, otpRecord.membershipId);
+  }
+
+  /** Creates the session (tokens + user payload) once the password (and code, if required) passed. */
+  private async issueSignIn(targetUser: any, membershipId: string | null) {
     const targetMembership =
-      targetUser.memberships?.find((m) => m.id === otpRecord.membershipId) ||
-      targetUser.memberships?.find((m) => m.isDefault) ||
+      targetUser.memberships?.find((m: any) => m.id === membershipId) ||
+      targetUser.memberships?.find((m: any) => m.isDefault) ||
       targetUser.memberships?.[0] ||
       null;
     const activeSchool = targetMembership?.school || targetUser.school;
@@ -864,7 +952,7 @@ export class AuthService {
       this.assertSchoolNotSuspended(targetMembership?.school || targetUser.school);
     }
 
-    return this.generateAndSendLoginOtp(targetUser, targetMembership?.id);
+    return this.codeOrSignIn(targetUser.id, targetMembership?.id || null, dto.deviceId);
   }
 
   /** Sign out this device: its session ends so the token stops working immediately. */

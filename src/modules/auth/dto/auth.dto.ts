@@ -10,12 +10,15 @@ export class RegisterDto {
 export class LoginDto {
   email: string;
   password: string;
+  /** Random id the app stores on the device: a remembered device skips the email code. */
+  deviceId?: string;
 }
 
 export class InstitutionLoginDto {
   identifier: string; // Email OR Matric No / Admission No / Staff ID
   password: string;
   schoolCode?: string; // Optional: e.g. "UNZ-2026" or slug
+  deviceId?: string;
 }
 
 export class FirstLoginChangePasswordDto {
@@ -25,6 +28,8 @@ export class FirstLoginChangePasswordDto {
 export class VerifyLoginOtpDto {
   tempTicket: string;
   code: string;
+  /** Remember this device after a correct code. */
+  deviceId?: string;
 }
 
 export class ResendLoginOtpDto {

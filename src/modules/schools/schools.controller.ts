@@ -585,6 +585,7 @@ export class SchoolsController {
       contactEmail?: string;
       contactPhone?: string;
       terminologyConfig?: any;
+      requireLoginCode?: boolean;
     },
   ) {
     return this.schoolsService.updateSchoolSettings(schoolId, dto);

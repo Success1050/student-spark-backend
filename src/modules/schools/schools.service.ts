@@ -237,6 +237,8 @@ export class SchoolsService {
       schoolLogoUrl: school.logoUrl ?? null,
       logoUrl: school.logoUrl ?? null,
       institutionType: school.institutionType,
+      /** Students/teachers/parents need an email code on new devices (admins always do). */
+      requireLoginCode: Boolean(school.requireLoginCode),
       terminology: terminology.terminology,
       stats: {
         unitsCount,
@@ -3403,6 +3405,8 @@ export class SchoolsService {
       contactEmail?: string;
       contactPhone?: string;
       terminologyConfig?: any;
+      /** Ask students, teachers and parents for an email code on new devices. */
+      requireLoginCode?: boolean;
     },
   ) {
     const updated = await this.prisma.school.update({
@@ -3416,6 +3420,7 @@ export class SchoolsService {
         contactEmail: dto.contactEmail?.trim() || undefined,
         contactPhone: dto.contactPhone?.trim() || undefined,
         terminologyConfig: dto.terminologyConfig || undefined,
+        ...(typeof dto.requireLoginCode === 'boolean' ? { requireLoginCode: dto.requireLoginCode } : {}),
       },
     });
 

@@ -389,6 +389,9 @@ model School {
   tuitionRangeLabel                  String?
   facilitiesList                     String[]                 @default([])
   admissionsOpenRoles                String[]                 @default(["STUDENT"])
+  /// Ask students, teachers and parents for an email code when they sign in on a NEW device.
+  /// Off by default (password only). Admins and bursars always get a code on new devices.
+  requireLoginCode                   Boolean                  @default(false)
   admissionsHiringNote               String?                  @db.Text
 
   academicUnits             AcademicUnit[]
@@ -693,6 +696,7 @@ model User {
   sparkCredits                Int                  @default(0)
   autoUseCredits              Boolean              @default(true)
   creditTransactions          CreditTransaction[]
+  trustedDevices              TrustedDevice[]
   examTracks                  ExamTrackEnrollment[]
   topicMastery                TopicMastery[]
   reviewItems                 ReviewItem[]
@@ -1153,6 +1157,23 @@ model WeeklyStudyReport {
 
   @@unique([userId, weekStart])
   @@map("weekly_study_reports")
+}
+
+/// A device that passed the email code: no code needed there again until expiresAt.
+model TrustedDevice {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// School id or "personal": a device is trusted per account per tenant.
+  tenantKey  String
+  /// sha256(deviceId + userId): the raw device id is never stored.
+  deviceHash String
+  expiresAt  DateTime
+  lastUsedAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, tenantKey, deviceHash])
+  @@map("trusted_devices")
 }
 
 model DevicePushToken {
