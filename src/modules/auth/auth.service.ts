@@ -1077,6 +1077,8 @@ export class AuthService {
 
       if (
         hostname.endsWith('.vercel.app') ||
+        hostname === 'studentspark.online' ||
+        hostname.endsWith('.studentspark.online') ||
         hostname === 'studentspark.ng' ||
         hostname.endsWith('.studentspark.ng')
       ) {
