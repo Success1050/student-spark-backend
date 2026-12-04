@@ -57,6 +57,12 @@ export class PortalsController {
     return this.portalsService.getOpportunityDetail(userId, id);
   }
 
+  /** Gated Apply / Email (plan / credits / free applies per day). Returns the apply link. */
+  @Post('feed/:id/apply')
+  applyToOpportunity(@UserId() userId: string, @Param('id') id: string) {
+    return this.portalsService.applyToOpportunity(userId, id);
+  }
+
   @Post('feed/:id/click')
   trackApplyClick(@UserId() userId: string, @Param('id') id: string) {
     return this.portalsService.trackApplyClick(userId, id);

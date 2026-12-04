@@ -18,6 +18,7 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { ReferralsWalletService } from '../referrals-wallet/referrals-wallet.service.js';
 import { StorageService } from '../storage/storage.service.js';
 import { DrmWatermarkService } from './drm/drm-watermark.service.js';
+import { FeatureGatesService, type GatedFeature } from '../credits/feature-gates.service.js';
 import {
   CreateMarketplaceItemDto,
   QueryMarketplaceDto,
@@ -34,7 +35,21 @@ export class MarketplaceService {
     private readonly storage: StorageService,
     private readonly walletService: ReferralsWalletService,
     private readonly moduleRef: ModuleRef,
+    private readonly gates: FeatureGatesService,
   ) {}
+
+  /** Which access rule a shelf falls under (super admin decides plan / credits per shelf). */
+  static publishFeatureFor(scope?: MarketplaceVisibilityScope | string | null): GatedFeature {
+    switch (scope) {
+      case MarketplaceVisibilityScope.COURSE_OR_CLASS:
+        return 'publish_class';
+      case MarketplaceVisibilityScope.DEPARTMENT_OR_FACULTY:
+      case MarketplaceVisibilityScope.SCHOOL_WIDE:
+        return 'publish_campus';
+      default:
+        return 'publish_public';
+    }
+  }
 
   /** BookChaptersService lives in AiModule (which imports this module), so it's looked up at runtime. */
   private bookChapters(): BookChaptersService | null {
@@ -343,6 +358,27 @@ export class MarketplaceService {
 
     const priceKobo = Number(dto.priceKobo) || 0;
     const isFree = dto.isFree === true || priceKobo <= 0;
+
+    // Plan / credits rule for this shelf (checked before the upload, refunded if publishing fails).
+    const gate = await this.gates.consume(
+      sellerId,
+      MarketplaceService.publishFeatureFor(dto.visibilityScope || MarketplaceVisibilityScope.PUBLIC_MARKETPLACE),
+    );
+    try {
+      return await this.publishItem(sellerId, seller, dto, priceKobo, isFree);
+    } catch (err) {
+      await this.gates.rollback(gate.usageId);
+      throw err;
+    }
+  }
+
+  private async publishItem(
+    sellerId: string,
+    seller: { schoolId: string | null; classId: string | null; fullName: string | null; username: string | null },
+    dto: CreateMarketplaceItemDto,
+    priceKobo: number,
+    isFree: boolean,
+  ) {
 
     let fileUrl = dto.encryptedFileUrl;
     let resolvedFileSize = dto.fileSize || 1024 * 1024 * 2;

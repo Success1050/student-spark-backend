@@ -249,6 +249,8 @@ model PlatformConfig {
   creditsEnabled                      Boolean  @default(true)
   /// Premium study features (personal plan / credits only): { [feature]: { freeDaily, premiumDaily, proDaily } }
   premiumStudyJson                    Json?
+  /// Feature access rules (super admin): { [feature]: { independent|institution: { mode, minPlan, freeDaily, creditCost, schoolPlanCounts } } }
+  featureGatesJson                    Json?
   creditPacksJson                     Json?
   creditCostsJson                     Json?
   groupBattleEnabled                  Boolean  @default(true)

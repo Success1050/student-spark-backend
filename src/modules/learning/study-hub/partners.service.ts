@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { PrismaService } from '../../../database/prisma.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 import { StudyStatsService } from './study-stats.service.js';
+import { FeatureGatesService } from '../../credits/feature-gates.service.js';
 
 export const MAX_PARTNERS = 10;
 /** Pending invites a student can have out at once. */
@@ -25,6 +26,7 @@ export class PartnersService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly stats: StudyStatsService,
+    private readonly gates: FeatureGatesService,
   ) {}
 
   private acceptedCount(userId: string) {
@@ -93,7 +95,14 @@ export class PartnersService {
     if (accepted >= MAX_PARTNERS) throw new BadRequestException(`You can have up to ${MAX_PARTNERS} study partners.`);
     if (pendingSent >= MAX_PENDING_SENT) throw new BadRequestException('You have too many invites waiting. Cancel some first.');
 
-    const row = await this.prisma.studyPartner.create({ data: { fromUserId: userId, toUserId: target.id, status: 'PENDING' } });
+    // Super admin rule: free invites per day, then credits or a plan.
+    const gate = await this.gates.consume(userId, 'partner_invite');
+    const row = await this.prisma.studyPartner
+      .create({ data: { fromUserId: userId, toUserId: target.id, status: 'PENDING' } })
+      .catch(async (err) => {
+        await this.gates.rollback(gate.usageId);
+        throw err;
+      });
     const me = await this.prisma.user.findUnique({ where: { id: userId }, select: userSelect });
     void this.notifications
       .dispatchNotification({
@@ -133,11 +142,12 @@ export class PartnersService {
 
   /** Decline, cancel or remove (either side). */
   async remove(userId: string, id: string) {
-    const res = await this.prisma.studyPartner.deleteMany({
+    const row = await this.prisma.studyPartner.findFirst({
       where: { id, OR: [{ fromUserId: userId }, { toUserId: userId }] },
     });
-    if (!res.count) throw new NotFoundException('Partner not found');
-    return { success: true };
+    if (!row) throw new NotFoundException('Partner not found');
+    await this.prisma.studyPartner.deleteMany({ where: { id } });
+    return { success: true, ended: row.status === 'ACCEPTED' };
   }
 
   async list(userId: string) {

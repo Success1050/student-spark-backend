@@ -16,6 +16,7 @@ import {
 import { PrismaService } from '../../database/prisma.service.js';
 import { AuditLogService } from '../audit-log/audit-log.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { FeatureGatesService } from '../credits/feature-gates.service.js';
 import { sanitizeOpportunityRecord } from '../../common/utils/html-text.util.js';
 
 @Injectable()
@@ -24,13 +25,60 @@ export class PortalsService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly auditLog: AuditLogService,
+    private readonly gates: FeatureGatesService,
   ) {}
 
   /** Sanitizes opportunity fields and strips internal moderation/scraping notes from public responses. */
-  private toPublicOpportunity<T extends Record<string, any>>(item: T) {
+  private toPublicOpportunity<T extends Record<string, any>>(item: T, unlocked: Set<string> | true = true) {
     const { aiVerificationNotes: _omit, ...publicItem } =
       sanitizeOpportunityRecord(item);
-    return publicItem;
+    const open = unlocked === true || PortalsService.isUngated(item) || unlocked.has(String(item.id));
+    if (open) return { ...publicItem, applyLocked: false, applyKind: PortalsService.applyKindOf(item.applyUrl) };
+    // Hard lock: the apply link / email never leaves the server until Apply is used (rule: free uses,
+    // credits or plan). Links and emails inside the text are hidden too.
+    const scrub = (v: unknown) =>
+      typeof v === 'string'
+        ? v
+            .replace(/mailto:\S+/gi, '[tap Apply to see]')
+            .replace(/https?:\/\/\S+|www\.\S+/gi, '[tap Apply to see]')
+            .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[tap Apply to see]')
+        : v;
+    return {
+      ...publicItem,
+      applyUrl: '',
+      summary: scrub(publicItem.summary),
+      fullContent: scrub(publicItem.fullContent),
+      eligibilitySummary: scrub(publicItem.eligibilitySummary),
+      benefitOrSalary: scrub(publicItem.benefitOrSalary),
+      applyLocked: true,
+      applyKind: PortalsService.applyKindOf(item.applyUrl),
+    };
+  }
+
+  /** News articles are for reading, not applying: their link is never locked. */
+  private static isUngated(item: { category?: unknown }) {
+    return item?.category === 'NEWS';
+  }
+
+  /** Lets the app label the button ("Apply" vs "Email") without seeing the target. */
+  private static applyKindOf(raw: unknown): 'email' | 'url' | 'none' {
+    const v = String(raw || '').trim();
+    if (!v) return 'none';
+    if (/^mailto:/i.test(v) || /^[^\s@/]+@[^\s@]+\.[^\s@]+$/.test(v)) return 'email';
+    return 'url';
+  }
+
+  /** Opportunities this user has already unlocked (their link is shown from then on). */
+  private async unlockedSet(userId: string, ids: string[]): Promise<Set<string> | true> {
+    const status = await this.gates.check(userId, 'opportunity_apply').catch(() => null);
+    // Open rule / free launch / plan holders: nothing to hide.
+    if (status && (status.via === 'open' || status.via === 'plan')) return true;
+    if (!ids.length) return new Set();
+    const rows = await this.prisma.usageTracking.findMany({
+      where: { userId, actionType: { in: ids.map((id) => `gate:opportunity_apply:${id}`) } },
+      select: { actionType: true },
+    });
+    return new Set(rows.map((r) => r.actionType.slice('gate:opportunity_apply:'.length)));
   }
 
   private async resolveCallerContext(userId: string) {
@@ -162,9 +210,10 @@ export class PortalsService {
       }),
     ]);
 
+    const unlocked = await this.unlockedSet(ctx.userId, items.map((i) => i.id));
     return {
       success: true,
-      data: items.map((item) => this.toPublicOpportunity(item)),
+      data: items.map((item) => this.toPublicOpportunity(item, unlocked)),
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -209,9 +258,40 @@ export class PortalsService {
       })
       .catch(() => undefined);
 
+    const unlocked = await this.unlockedSet(ctx.userId, [item.id]);
     return {
       success: true,
-      item: this.toPublicOpportunity({ ...item, viewsCount: item.viewsCount + 1 }),
+      item: this.toPublicOpportunity({ ...item, viewsCount: item.viewsCount + 1 }, unlocked),
+    };
+  }
+
+  /**
+   * Apply / Email: checks the super admin's rule (free applies per day, then credits or a plan).
+   * An opportunity unlocked once stays unlocked, so opening it again is free.
+   */
+  async applyToOpportunity(userId: string, id: string) {
+    await this.resolveCallerContext(userId);
+    const exists = await this.prisma.curatedOpportunity.findUnique({
+      where: { id },
+      select: { id: true, status: true, category: true },
+    });
+    if (!exists || exists.status !== OpportunityStatus.APPROVED) throw new NotFoundException('Opportunity not found');
+    const gate = PortalsService.isUngated(exists)
+      ? { via: 'open' as const, creditsSpent: 0 }
+      : await this.gates.consume(userId, 'opportunity_apply', id);
+    const updated = await this.prisma.curatedOpportunity.update({
+      where: { id },
+      data: { applyClicksCount: { increment: gate.via === 'unlocked' ? 0 : 1 } },
+      select: { id: true, applyClicksCount: true, applyUrl: true },
+    });
+    const status = await this.gates.check(userId, 'opportunity_apply');
+    return {
+      success: true,
+      ...updated,
+      via: gate.via,
+      creditsSpent: gate.creditsSpent,
+      freeLeft: status.freeLeft,
+      freeDaily: status.freeDaily,
     };
   }
 
@@ -220,7 +300,7 @@ export class PortalsService {
     const updated = await this.prisma.curatedOpportunity.update({
       where: { id },
       data: { applyClicksCount: { increment: 1 } },
-      select: { id: true, applyClicksCount: true, applyUrl: true },
+      select: { id: true, applyClicksCount: true },
     });
     return { success: true, ...updated };
   }

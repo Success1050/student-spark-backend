@@ -10,11 +10,36 @@ import {
   normalizeCreditCosts,
   normalizeCreditPacks,
 } from './spark-credits.service.js';
+import {
+  DEFAULT_FEATURE_GATES,
+  FeatureGatesService,
+  GATED_FEATURES,
+  GATED_FEATURE_LABELS,
+  GATE_AUDIENCES,
+  GATE_MODES,
+  type GatedFeature,
+} from './feature-gates.service.js';
 
 /** Student / teacher wallet. */
 @Controller('credits')
 export class CreditsController {
-  constructor(private readonly credits: SparkCreditsService) {}
+  constructor(
+    private readonly credits: SparkCreditsService,
+    private readonly gates: FeatureGatesService,
+  ) {}
+
+  /** Access status for gated features (e.g. "2 free applies left today"). `features` = comma list. */
+  @Get('gates')
+  async gateStatus(@UserId() userId: string, @Query('features') features?: string, @Query('ref') ref?: string) {
+    if (!userId) throw new BadRequestException('Sign in first');
+    const wanted = String(features || '')
+      .split(',')
+      .map((f) => f.trim())
+      .filter((f): f is GatedFeature => (GATED_FEATURES as readonly string[]).includes(f));
+    const list = wanted.length ? wanted : [...GATED_FEATURES];
+    const checks = await Promise.all(list.map((f) => this.gates.check(userId, f, ref || undefined)));
+    return { success: true, gates: Object.fromEntries(checks.map((c) => [c.feature, c])) };
+  }
 
   @Get('wallet')
   wallet(@UserId() userId: string) {
@@ -42,6 +67,7 @@ export class SuperAdminCreditsController {
     private readonly credits: SparkCreditsService,
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
+    private readonly gates: FeatureGatesService,
   ) {}
 
   @Get('settings')
@@ -85,6 +111,34 @@ export class SuperAdminCreditsController {
     return this.settings();
   }
 
+  /** Feature access rules: plan / credits / free uses per day, per audience. */
+  @Get('gates')
+  async getGates() {
+    return {
+      success: true,
+      config: await this.gates.getConfig(),
+      defaults: DEFAULT_FEATURE_GATES,
+      features: GATED_FEATURES.map((key) => ({ key, label: GATED_FEATURE_LABELS[key] })),
+      audiences: GATE_AUDIENCES,
+      modes: GATE_MODES,
+    };
+  }
+
+  @Put('gates')
+  async saveGates(@UserId() actorId: string, @Body() dto: { config?: unknown }) {
+    if (!dto?.config || typeof dto.config !== 'object') throw new BadRequestException('config is required');
+    const config = await this.gates.saveConfig(dto.config);
+    void this.auditLog.record({
+      userId: actorId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'SUPERADMIN_UPDATE_FEATURE_GATES',
+      entityType: 'PlatformConfig',
+      entityId: 'GLOBAL',
+      metadata: config as any,
+    });
+    return this.getGates();
+  }
+
   @Get('summary')
   summary(@Query('days') days?: string) {
     return this.credits.summary(Number(days) || 30);
@@ -122,7 +176,7 @@ export class SuperAdminCreditsController {
 @Global()
 @Module({
   controllers: [CreditsController, SuperAdminCreditsController],
-  providers: [SparkCreditsService],
-  exports: [SparkCreditsService],
+  providers: [SparkCreditsService, FeatureGatesService],
+  exports: [SparkCreditsService, FeatureGatesService],
 })
 export class SparkCreditsModule {}

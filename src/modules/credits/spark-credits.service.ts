@@ -208,8 +208,8 @@ export class SparkCreditsService {
   }
 
   /** Atomically takes credits (never below zero). Returns null when the balance is too low. */
-  async spend(userId: string, action: CreditAction, cost?: number, note?: string) {
-    const amount = Math.max(1, Math.round(cost ?? (await this.costOf(action))));
+  async spend(userId: string, action: CreditAction | string, cost?: number, note?: string) {
+    const amount = Math.max(1, Math.round(cost ?? (await this.costOf(action as CreditAction))));
     const rows = await this.prisma.$queryRaw<{ sparkCredits: number }[]>`
       UPDATE "users" SET "sparkCredits" = "sparkCredits" - ${amount}
       WHERE "id" = ${userId} AND "sparkCredits" >= ${amount}
@@ -217,7 +217,7 @@ export class SparkCreditsService {
     if (!rows.length) return null;
     const balance = Number(rows[0].sparkCredits);
     const txn = await this.prisma.creditTransaction.create({
-      data: { userId, delta: -amount, balanceAfter: balance, kind: 'SPEND', action, note: note || CREDIT_ACTION_LABELS[action] },
+      data: { userId, delta: -amount, balanceAfter: balance, kind: 'SPEND', action, note: note || CREDIT_ACTION_LABELS[action as CreditAction] || action },
       select: { id: true },
     });
     this.emitBalance(userId, balance, -amount, 'SPEND');
