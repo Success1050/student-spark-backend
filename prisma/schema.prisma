@@ -65,6 +65,8 @@ enum InstitutionType {
   POLYTECHNIC
   UNIVERSITY
   OTHER
+  /// Marketplace items only: suitable for every level (shows under every level filter).
+  ALL
 }
 
 enum SchoolModule {

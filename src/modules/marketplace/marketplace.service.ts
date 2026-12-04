@@ -159,9 +159,12 @@ export class MarketplaceService {
         break;
     }
 
-    // 2. Institution Type filter (UNIVERSITY, POLYTECHNIC, SECONDARY)
+    // 2. Institution Type filter (UNIVERSITY, POLYTECHNIC, SECONDARY). "All levels" books show under every level.
     if (query.institutionType) {
-      where.institutionType = query.institutionType;
+      where.institutionType =
+        query.institutionType === InstitutionType.ALL
+          ? InstitutionType.ALL
+          : { in: [query.institutionType, InstitutionType.ALL] };
     }
 
     // 3. School ID filter for Public Marketplace
@@ -428,7 +431,14 @@ export class MarketplaceService {
         institutionType: dto.institutionType || InstitutionType.UNIVERSITY,
         visibilityScope:
           dto.visibilityScope || MarketplaceVisibilityScope.PUBLIC_MARKETPLACE,
-        materialType: dto.materialType?.trim().toUpperCase() || 'BOOK',
+        // Known types (BOOK, LECTURE_HANDOUT, PRACTICAL_MANUAL) or the publisher's own, e.g. "NOVEL", "LITERATURE".
+        materialType:
+          String(dto.materialType || '')
+            .trim()
+            .toUpperCase()
+            .replace(/[^A-Z0-9 _-]/g, '')
+            .replace(/\s+/g, '_')
+            .slice(0, 40) || 'BOOK',
         priceKobo: isFree ? 0 : priceKobo,
         isFree,
         coverUrl: dto.coverUrl,

@@ -355,7 +355,7 @@ export class SuperAdminInstitutionsService {
       }),
     ]);
 
-    const byType = { UNIVERSITY: 0, POLYTECHNIC: 0, SECONDARY: 0, OTHER: 0 };
+    const byType: Record<string, number> = { UNIVERSITY: 0, POLYTECHNIC: 0, SECONDARY: 0, OTHER: 0 };
     for (const row of groupedTypes) {
       byType[row.institutionType] = row._count.id;
     }
