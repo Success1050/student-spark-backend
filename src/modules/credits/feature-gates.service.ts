@@ -159,6 +159,34 @@ export class FeatureGatesService {
     return config;
   }
 
+  /**
+   * Price-list rows for the wallet ("What Spark Credits pay for"): the features this user can
+   * pay for with credits under their audience's rules. Plan-only and open features are left out.
+   */
+  async creditPriceRows(userId: string) {
+    const [config, user] = await Promise.all([
+      this.getConfig(),
+      this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, schoolId: true } }),
+    ]);
+    const audience: GateAudience = user?.schoolId ? 'institution' : 'independent';
+    const staff = STAFF_ROLES.has(String(user?.role || '').toUpperCase());
+    const short: Record<GatedFeature, string> = {
+      publish_public: 'Publish to the public marketplace',
+      publish_campus: 'Publish campus-wide',
+      publish_class: 'Publish to a class',
+      opportunity_apply: 'Opportunity apply / email',
+      partner_invite: 'Study partner invite',
+    };
+    return GATED_FEATURES.filter((f) => !(staff && (f === 'publish_class' || f === 'publish_campus')))
+      .map((f) => ({ f, r: config[f][audience] }))
+      .filter(({ r }) => (r.mode === 'credits' || r.mode === 'plan_or_credits') && r.creditCost > 0)
+      .map(({ f, r }) => ({
+        key: f as string, // matches the action saved on the credit transaction
+        label: r.freeDaily > 0 ? `${short[f]} (after ${r.freeDaily} free a day)` : short[f],
+        credits: r.creditCost,
+      }));
+  }
+
   /** Who is asking and what plan they effectively have for this rule. */
   private async context(userId: string, rule: (a: GateAudience) => GateRule) {
     const user = await this.prisma.user.findUnique({

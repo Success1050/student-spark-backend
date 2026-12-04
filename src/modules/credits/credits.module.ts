@@ -42,8 +42,12 @@ export class CreditsController {
   }
 
   @Get('wallet')
-  wallet(@UserId() userId: string) {
-    return this.credits.getWallet(userId);
+  async wallet(@UserId() userId: string) {
+    const [w, gateRows] = await Promise.all([
+      this.credits.getWallet(userId),
+      this.gates.creditPriceRows(userId).catch(() => []),
+    ]);
+    return { ...w, costs: [...w.costs, ...gateRows] };
   }
 
   @Post('purchase/verify')
