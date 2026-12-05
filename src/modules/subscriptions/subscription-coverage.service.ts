@@ -2,7 +2,7 @@ import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common'
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
+import { SchoolEntitlementsService, schoolPlanCovers } from '../entitlements/school-entitlements.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Students may ask their school to renew once a day; admins get at most one alert per school every 6 h. */
@@ -90,7 +90,7 @@ export class SubscriptionCoverageService {
       const snap = await this.entitlements.getSchoolEntitlementSnapshot(schoolId);
       if (snap) {
         const enforced = flags.enforceInstitutionSubscriptions;
-        const covers = !enforced || snap.enabledModules.includes('AI_STUDY_TOOLS' as any);
+        const covers = schoolPlanCovers(snap, 'AI_STUDY_TOOLS');
         const daysLeft = this.daysLeft(snap.subscriptionEnd);
         const planEnded = enforced && Boolean(snap.isPlanExpired);
         school = {

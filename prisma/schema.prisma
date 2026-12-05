@@ -253,6 +253,7 @@ model PlatformConfig {
   premiumStudyJson                    Json?
   /// Feature access rules (super admin): { [feature]: { independent|institution: { mode, minPlan, freeDaily, creditCost, schoolPlanCounts } } }
   featureGatesJson                    Json?
+  personalFeatureCoverageJson         Json?
   creditPacksJson                     Json?
   creditCostsJson                     Json?
   groupBattleEnabled                  Boolean  @default(true)

@@ -680,7 +680,7 @@ export class AuthService {
       .catch(() => undefined);
 
     const entitlements = activeSchool?.id
-      ? await this.entitlements.getSchoolEntitlementSnapshot(activeSchool.id)
+      ? await this.entitlements.getUserSchoolView(activeSchool.id, targetUser.id)
       : null;
 
     const formattedUser = {
@@ -779,7 +779,7 @@ export class AuthService {
     }
 
     const entitlements = activeSchool?.id
-      ? await this.entitlements.getSchoolEntitlementSnapshot(activeSchool.id)
+      ? await this.entitlements.getUserSchoolView(activeSchool.id, user.id)
       : null;
 
     const formattedUser = {
@@ -832,7 +832,7 @@ export class AuthService {
       this.entitlements.getBillingEnforcementFlags(),
       this.entitlements.getUserSuspensionStatus(userId),
       resolvedSchoolId
-        ? this.entitlements.getSchoolEntitlementSnapshot(resolvedSchoolId)
+        ? this.entitlements.getUserSchoolView(resolvedSchoolId, userId)
         : Promise.resolve(null),
     ]);
 

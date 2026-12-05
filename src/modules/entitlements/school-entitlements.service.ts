@@ -184,9 +184,84 @@ export const SCHOOL_MODULE_CATALOG: SchoolModuleMeta[] = [
   },
 ];
 
+/**
+ * Student features that don't need the school to do anything (chats, e-library, games, AI tools,
+ * olympiads). The super admin picks, per feature, who can unlock it for a school user:
+ *  - school_or_personal: the school's plan can include it as a bonus for its students; if it
+ *    doesn't, the user can still unlock it with their own plan / credits.
+ *  - personal_only: school plans never cover it; every user unlocks it with their own plan / credits.
+ */
+export const PERSONAL_COVERAGE_FEATURES = [
+  'AI_STUDY_TOOLS',
+  'STUDY_COMMUNITIES',
+  'ELIBRARY_MARKETPLACE',
+  'GAMES_ARCADE',
+  'INTER_SCHOOL_OLYMPIADS',
+] as const;
+export type PersonalCoverageFeature = (typeof PERSONAL_COVERAGE_FEATURES)[number];
+export const PERSONAL_COVERAGE_MODES = ['school_or_personal', 'personal_only'] as const;
+export type PersonalCoverageMode = (typeof PERSONAL_COVERAGE_MODES)[number];
+export type PersonalCoverageConfig = Record<PersonalCoverageFeature, PersonalCoverageMode>;
+
+export const DEFAULT_PERSONAL_COVERAGE: PersonalCoverageConfig = {
+  AI_STUDY_TOOLS: 'school_or_personal',
+  STUDY_COMMUNITIES: 'school_or_personal',
+  ELIBRARY_MARKETPLACE: 'school_or_personal',
+  GAMES_ARCADE: 'school_or_personal',
+  INTER_SCHOOL_OLYMPIADS: 'school_or_personal',
+};
+
+export function normalizePersonalCoverage(raw: unknown): PersonalCoverageConfig {
+  const out = { ...DEFAULT_PERSONAL_COVERAGE };
+  if (raw && typeof raw === 'object') {
+    for (const f of PERSONAL_COVERAGE_FEATURES) {
+      const v = (raw as any)[f];
+      if ((PERSONAL_COVERAGE_MODES as readonly string[]).includes(v)) out[f] = v;
+    }
+  }
+  return out;
+}
+
+export const isPersonalCoverageFeature = (m: string): m is PersonalCoverageFeature =>
+  (PERSONAL_COVERAGE_FEATURES as readonly string[]).includes(m);
+
+/** True when the school's plan unlocks this module for its users (respects "personal only"). */
+export function schoolPlanCovers(
+  snap: Pick<SchoolEntitlementSnapshot, 'billingEnforced' | 'enabledModules' | 'personalCoverage'> | null | undefined,
+  module: string,
+): boolean {
+  if (!snap) return false;
+  if (isPersonalCoverageFeature(module) && snap.personalCoverage?.[module] === 'personal_only') return false;
+  return !snap.billingEnforced || (snap.enabledModules as string[]).includes(module);
+}
+
+/** True when the user's own plan (free plan included) unlocks this module. */
+export function personalPlanCovers(
+  ind: Pick<IndependentEntitlementSnapshot, 'billingEnforced' | 'enabledModules'> | null | undefined,
+  module: string,
+): boolean {
+  if (!(ALL_INDEPENDENT_FEATURE_KEYS as string[]).includes(module)) return false;
+  return !ind || !ind.billingEnforced || (ind.enabledModules as string[]).includes(module);
+}
+
+/**
+ * Who unlocks a module for a school user: their school's plan, or (for personal features) their
+ * own plan. 'none' means locked.
+ */
+export function schoolUserModuleAccess(
+  snap: SchoolEntitlementSnapshot,
+  ind: IndependentEntitlementSnapshot | null | undefined,
+  module: string,
+): 'school' | 'personal' | 'none' {
+  if (schoolPlanCovers(snap, module)) return 'school';
+  if (isPersonalCoverageFeature(module) && personalPlanCovers(ind, module)) return 'personal';
+  return 'none';
+}
+
 export interface BillingEnforcementFlags {
   enforceInstitutionSubscriptions: boolean;
   enforceIndependentSubscriptions: boolean;
+  personalCoverage: PersonalCoverageConfig;
   fetchedAt: number;
 }
 
@@ -222,6 +297,8 @@ export interface SchoolEntitlementSnapshot {
   customFreeModulesExpiresAt: Date | null;
   enabledModules: SchoolModule[];
   lockedModules: SchoolModule[];
+  /** Super-admin rule per personal feature (school plan can cover it, or personal plans only). */
+  personalCoverage: PersonalCoverageConfig;
   fetchedAt: number;
 }
 
@@ -325,6 +402,7 @@ export class SchoolEntitlementsService {
       select: {
         enforceInstitutionSubscriptions: true,
         enforceIndependentSubscriptions: true,
+        personalFeatureCoverageJson: true,
       },
     });
 
@@ -335,6 +413,7 @@ export class SchoolEntitlementsService {
       enforceIndependentSubscriptions: Boolean(
         cfg?.enforceIndependentSubscriptions,
       ),
+      personalCoverage: normalizePersonalCoverage(cfg?.personalFeatureCoverageJson),
       fetchedAt: now,
     };
 
@@ -514,7 +593,9 @@ export class SchoolEntitlementsService {
         school.tier.enabledModules.length > 0
       ) {
         baseModules = [...school.tier.enabledModules];
-      } else if (!rawPlanExpired && school.enabledModules.length > 0) {
+      } else if (!rawPlanExpired && school.tier && school.enabledModules.length > 0) {
+        // The school's own copy only counts when a plan is assigned. Schools with no plan
+        // always follow the live Default Free plan (an old copy saved at creation is ignored).
         baseModules = [...school.enabledModules];
       } else {
         const freeTier = await this.prisma.schoolSubscriptionTier.findFirst({
@@ -587,6 +668,7 @@ export class SchoolEntitlementsService {
       customFreeModulesExpiresAt: school.customFreeModulesExpiresAt || null,
       enabledModules,
       lockedModules,
+      personalCoverage: enforcement.personalCoverage,
       fetchedAt: now,
     };
 
@@ -614,7 +696,13 @@ export class SchoolEntitlementsService {
     const schoolId = user.memberships?.[0]?.schoolId || user.schoolId || null;
     if (schoolId) {
       const snap = await this.getSchoolEntitlementSnapshot(schoolId);
-      if (!snap || !snap.billingEnforced || (snap.enabledModules as string[]).includes(module)) return;
+      if (!snap) return;
+      if (schoolPlanCovers(snap, module)) return;
+      if (isPersonalCoverageFeature(module)) {
+        const ind = await this.getIndependentEntitlementSnapshot(userId);
+        if (personalPlanCovers(ind, module)) return;
+        throw new ForbiddenException(this.personalLockBody(snap, ind, module));
+      }
       throw new ForbiddenException({
         code: 'MODULE_LOCKED',
         requiredModules: [module],
@@ -635,6 +723,59 @@ export class SchoolEntitlementsService {
       tierName: ind.planName,
       message: `Your current plan (${ind.planName}) doesn't include this feature. Upgrade your plan to unlock it.`,
     });
+  }
+
+  /** School snapshot as this user sees it (their own plan can unlock personal features). */
+  async getUserSchoolView(schoolId: string, userId: string) {
+    const snap = await this.getSchoolEntitlementSnapshot(schoolId);
+    if (!snap) return null;
+    const ind = userId ? await this.getIndependentEntitlementSnapshot(userId).catch(() => null) : null;
+    return this.userViewOfSchoolSnapshot(snap, ind);
+  }
+
+  /** 403 body for a personal feature neither the school's plan nor the user's own plan unlocks. */
+  personalLockBody(
+    snap: SchoolEntitlementSnapshot,
+    ind: IndependentEntitlementSnapshot | null,
+    module: string,
+  ) {
+    const personalOnly = isPersonalCoverageFeature(module) && snap.personalCoverage?.[module] === 'personal_only';
+    return {
+      code: 'MODULE_LOCKED',
+      requiredModules: [module],
+      personalUnlock: true,
+      isIndependent: personalOnly,
+      canSubscribePersonally: !personalOnly,
+      isPlanExpired: false,
+      tierName: ind?.planName || snap.tierName,
+      message: personalOnly
+        ? `This feature comes with a personal plan. Upgrade your own plan to unlock it.`
+        : `Your school's plan (${snap.tierName}) doesn't include this feature. Unlock it with your own plan, or ask your school to add it.`,
+    };
+  }
+
+  /**
+   * The school snapshot as one user sees it: personal features their own plan unlocks are
+   * added to enabledModules, and moduleCoverage says who unlocks each module.
+   */
+  userViewOfSchoolSnapshot(
+    snap: SchoolEntitlementSnapshot,
+    ind: IndependentEntitlementSnapshot | null,
+  ) {
+    const moduleCoverage: Record<string, 'school' | 'personal' | 'none'> = {};
+    for (const m of [...snap.enabledModules, ...snap.lockedModules]) {
+      moduleCoverage[m] = schoolUserModuleAccess(snap, ind, m);
+    }
+    const enabledModules = Object.keys(moduleCoverage).filter((m) => moduleCoverage[m] !== 'none') as SchoolModule[];
+    const lockedModules = Object.keys(moduleCoverage).filter((m) => moduleCoverage[m] === 'none') as SchoolModule[];
+    return {
+      ...snap,
+      schoolEnabledModules: snap.enabledModules,
+      enabledModules,
+      lockedModules,
+      moduleCoverage,
+      personalFeatures: [...PERSONAL_COVERAGE_FEATURES],
+    };
   }
 
   async getIndependentEntitlementSnapshot(

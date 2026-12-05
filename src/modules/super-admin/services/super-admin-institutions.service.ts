@@ -491,10 +491,8 @@ export class SuperAdminInstitutionsService {
       });
     }
 
-    const enabledModules = tier?.enabledModules || [
-      SchoolModule.CLASS_NOTES,
-      SchoolModule.ATTENDANCE,
-    ];
+    // No plan: leave the list empty so the school follows the live Default Free plan.
+    const enabledModules: SchoolModule[] = tier?.enabledModules || [];
     const billingCycle =
       dto.billingCycle || (tier?.isDefaultFree || !tier ? 'free' : 'monthly');
 

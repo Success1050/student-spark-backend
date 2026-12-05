@@ -5,7 +5,12 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ALL_INDEPENDENT_FEATURE_KEYS } from '../../modules/entitlements/school-entitlements.service.js';
+import {
+  ALL_INDEPENDENT_FEATURE_KEYS,
+  isPersonalCoverageFeature,
+  personalPlanCovers,
+  schoolPlanCovers,
+} from '../../modules/entitlements/school-entitlements.service.js';
 import {
   SCHOOL_MODULE_KEY,
   SchoolFeatureModule,
@@ -75,14 +80,29 @@ export class SchoolModuleGuard implements CanActivate {
       return true;
     }
 
-    if (!subscription.billingEnforced) {
-      return true;
+    // School plan covers it, or (for personal features like chats, games, e-library, AI tools)
+    // the user's own plan does. "Personal only" features ignore the school plan.
+    const missing = requiredModules.filter((mod) => !schoolPlanCovers(subscription, mod));
+    const personalMissing = missing.filter((mod) => isPersonalCoverageFeature(mod));
+    if (missing.length > 0 && personalMissing.length === missing.length) {
+      if (personalMissing.every((mod) => personalPlanCovers(indSubscription, mod))) return true;
+      const personalOnly = personalMissing.some((mod) => subscription.personalCoverage?.[mod] === 'personal_only');
+      throw new ForbiddenException({
+        code: 'MODULE_LOCKED',
+        requiredModules: personalMissing,
+        personalUnlock: true,
+        // Personal-only: same "upgrade your plan" sheet as independents. Otherwise: own plan or ask the school.
+        isIndependent: personalOnly,
+        canSubscribePersonally: !personalOnly,
+        isPlanExpired: false,
+        tierName: indSubscription?.planName || subscription.tierName,
+        message: personalOnly
+          ? 'This feature comes with a personal plan. Upgrade your own plan to unlock it.'
+          : `Your school's plan (${subscription.tierName}) doesn't include this feature. Unlock it with your own plan, or ask your school to add it.`,
+      });
     }
 
-    const enabledSchoolModules: SchoolFeatureModule[] =
-      subscription.enabledModules || [];
-
-    if (!requiredModules.every((mod) => enabledSchoolModules.includes(mod))) {
+    if (missing.length > 0) {
       const reasonPrefix = subscription.isPlanExpired
         ? `Your institution's subscription plan (${subscription.tierName}) has expired.`
         : `Your institution's current plan (${subscription.tierName}) does not include [${requiredModules.join(', ')}].`;

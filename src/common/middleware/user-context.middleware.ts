@@ -148,6 +148,11 @@ export class UserContextMiddleware implements NestMiddleware {
             await this.entitlements.getSchoolEntitlementSnapshot(schoolId);
           if (snap) {
             req.schoolSubscription = snap;
+            // The user's own plan can unlock personal features their school's plan doesn't.
+            const indSnap = await this.entitlements
+              .getIndependentEntitlementSnapshot(req.userId)
+              .catch(() => null);
+            if (indSnap) req.independentSubscription = indSnap;
           }
 
           if (!isExempt && snap?.isSuspended) {

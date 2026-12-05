@@ -19,6 +19,13 @@ import {
   GATE_MODES,
   type GatedFeature,
 } from './feature-gates.service.js';
+import {
+  DEFAULT_PERSONAL_COVERAGE,
+  INDEPENDENT_FEATURE_CATALOG,
+  PERSONAL_COVERAGE_FEATURES,
+  SchoolEntitlementsService,
+  normalizePersonalCoverage,
+} from '../entitlements/school-entitlements.service.js';
 
 /** Student / teacher wallet. */
 @Controller('credits')
@@ -72,6 +79,7 @@ export class SuperAdminCreditsController {
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
     private readonly gates: FeatureGatesService,
+    private readonly entitlements: SchoolEntitlementsService,
   ) {}
 
   @Get('settings')
@@ -141,6 +149,45 @@ export class SuperAdminCreditsController {
       metadata: config as any,
     });
     return this.getGates();
+  }
+
+  /**
+   * Who unlocks each personal feature (chats, e-library, games, AI tools, olympiads) for school
+   * users: the school's plan as a bonus (or their own plan), or personal plans only.
+   */
+  @Get('coverage')
+  async getCoverage() {
+    const flags = await this.entitlements.getBillingEnforcementFlags();
+    return {
+      success: true,
+      config: flags.personalCoverage,
+      defaults: DEFAULT_PERSONAL_COVERAGE,
+      features: PERSONAL_COVERAGE_FEATURES.map((key) => ({
+        key,
+        label: INDEPENDENT_FEATURE_CATALOG.find((f) => f.key === key)?.label || key,
+      })),
+    };
+  }
+
+  @Put('coverage')
+  async saveCoverage(@UserId() actorId: string, @Body() dto: { config?: unknown }) {
+    if (!dto?.config || typeof dto.config !== 'object') throw new BadRequestException('config is required');
+    const config = normalizePersonalCoverage(dto.config);
+    await this.prisma.platformConfig.upsert({
+      where: { key: 'GLOBAL' },
+      update: { personalFeatureCoverageJson: config as any },
+      create: { key: 'GLOBAL', personalFeatureCoverageJson: config as any },
+    });
+    this.entitlements.invalidateAll();
+    void this.auditLog.record({
+      userId: actorId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'SUPERADMIN_UPDATE_PERSONAL_COVERAGE',
+      entityType: 'PlatformConfig',
+      entityId: 'GLOBAL',
+      metadata: config as any,
+    });
+    return this.getCoverage();
   }
 
   @Get('summary')

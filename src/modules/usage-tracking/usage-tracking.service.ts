@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
-import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
+import { personalPlanCovers, schoolPlanCovers, SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
 import { SparkCreditsService } from '../credits/spark-credits.service.js';
 
 /** verifyQuota let this use go past the daily limit because credits will pay for it. */
@@ -104,7 +104,9 @@ export class UsageTrackingService {
     if (schoolId && this.entitlements) {
       const snap = await this.entitlements.getSchoolEntitlementSnapshot(schoolId);
       // School Free Launch Mode unlocks everything for the school's members.
-      if (snap && (!snap.billingEnforced || (!snap.isPlanExpired && !snap.isFreeTier))) return true;
+      // "Personal only" AI tools: the school's plan doesn't count.
+      const personalOnly = snap?.personalCoverage?.AI_STUDY_TOOLS === 'personal_only';
+      if (snap && !personalOnly && (!snap.billingEnforced || (!snap.isPlanExpired && !snap.isFreeTier))) return true;
     }
 
     if (this.entitlements) {
@@ -147,37 +149,34 @@ export class UsageTrackingService {
       const flags = await this.entitlements.getBillingEnforcementFlags();
 
       if (resolvedSchoolId) {
-        if (!flags.enforceInstitutionSubscriptions) {
-          return { plan: userPlan, limit: Infinity, usedToday: 0 };
-        }
         const schoolSnap =
           await this.entitlements.getSchoolEntitlementSnapshot(resolvedSchoolId);
-        if (
-          schoolSnap &&
-          !schoolSnap.enabledModules.includes('AI_STUDY_TOOLS')
-        ) {
-          // The school doesn't cover AI tools (plan ended or not included). A student's OWN paid
-          // plan still counts: "whichever covers you wins" for personal learning features.
-          const personal = await this.entitlements.getIndependentEntitlementSnapshot(userId);
-          const hasOwnPlan = Boolean(personal && !personal.isFreeTier && !personal.isPlanExpired);
-          if (!hasOwnPlan) {
-            throw new ForbiddenException({
-              code: 'MODULE_LOCKED',
-              requiredModules: ['AI_STUDY_TOOLS'],
-              isPlanExpired: Boolean(schoolSnap.isPlanExpired),
-              tierName: schoolSnap.tierName,
-              // Lets the app offer "Ask my school to renew" + "Continue with my own plan".
-              schoolCoverageEnded: true,
-              canSubscribePersonally: true,
-              message: schoolSnap.isPlanExpired
-                ? `Your school's plan (${schoolSnap.tierName}) has ended. Ask your school to renew, or get your own plan to keep using AI Study Tools.`
-                : `AI Study Tools isn't included in your school's plan (${schoolSnap.tierName}). Ask your school to upgrade, or get your own plan.`,
-            });
-          }
-          // Fall through to the student's own plan limits below.
-        } else {
+        if (!schoolSnap || schoolPlanCovers(schoolSnap, 'AI_STUDY_TOOLS')) {
           return { plan: userPlan, limit: Infinity, usedToday: 0 };
         }
+        // The school doesn't cover AI tools (not in its plan, plan ended, or the super admin made
+        // them "personal only"). The student's OWN plan applies: its daily limits, then credits.
+        const personal = await this.entitlements.getIndependentEntitlementSnapshot(userId);
+        if (!personalPlanCovers(personal, 'AI_STUDY_TOOLS')) {
+          const personalOnly = schoolSnap.personalCoverage?.AI_STUDY_TOOLS === 'personal_only';
+          throw new ForbiddenException({
+            code: 'MODULE_LOCKED',
+            requiredModules: ['AI_STUDY_TOOLS'],
+            isPlanExpired: Boolean(schoolSnap.isPlanExpired),
+            tierName: schoolSnap.tierName,
+            // Lets the app offer "Ask my school to renew" + "Continue with my own plan".
+            schoolCoverageEnded: !personalOnly,
+            personalUnlock: true,
+            canSubscribePersonally: !personalOnly,
+            isIndependent: personalOnly,
+            message: personalOnly
+              ? 'AI Study Tools come with a personal plan. Upgrade your own plan to unlock them.'
+              : schoolSnap.isPlanExpired
+                ? `Your school's plan (${schoolSnap.tierName}) has ended. Ask your school to renew, or get your own plan to keep using AI Study Tools.`
+                : `AI Study Tools isn't included in your school's plan (${schoolSnap.tierName}). Ask your school to upgrade, or get your own plan.`,
+          });
+        }
+        // Fall through to the student's own plan limits below.
       }
 
       // Independent learner, or a school student using their own plan
