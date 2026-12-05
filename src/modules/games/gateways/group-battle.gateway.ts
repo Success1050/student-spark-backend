@@ -502,6 +502,16 @@ export class GroupBattleGateway implements OnGatewayConnection, OnGatewayDisconn
       );
     }
 
+    try {
+      await this.gameAccess.assertArcadeModule(userId);
+    } catch (err) {
+      if (err instanceof HttpException) {
+        const body: any = err.getResponse();
+        return this.fail(client, 'SUBSCRIPTION_REQUIRED', body?.message || 'Games are not included in your plan.');
+      }
+      return this.fail(client, 'SERVER', 'Could not check game access. Please try again.');
+    }
+
     let joinCost = 0;
     try {
       joinCost = (await this.groupBattle.assertCanJoin(userId)).creditCost;

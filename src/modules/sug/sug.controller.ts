@@ -14,9 +14,12 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { SugService, type SugTier } from './sug.service.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['sug', 'api/sug'])
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard)
+@RequireSchoolModule('SUG_GOVERNANCE')
 export class SugController {
   constructor(private readonly sugService: SugService) {}
 

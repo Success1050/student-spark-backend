@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { UsageTrackingService } from '../usage-tracking/usage-tracking.service.js';
 import { SparkCreditsService } from '../credits/spark-credits.service.js';
+import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
 
 /** Every game a super admin can lock. Keep in sync with the super-admin console and the app. */
 export const GAME_KEYS = [
@@ -90,7 +91,13 @@ export class GameAccessService {
     private readonly prisma: PrismaService,
     private readonly usageTracking: UsageTrackingService,
     private readonly credits: SparkCreditsService,
+    private readonly entitlements: SchoolEntitlementsService,
   ) {}
+
+  /** The plan's Games Arcade module (school or own plan). Used by the live-battle sockets too. */
+  assertArcadeModule(userId: string | undefined) {
+    return this.entitlements.assertModuleForUser(userId, 'GAMES_ARCADE');
+  }
 
   async getRules(): Promise<Record<GameKey, GameAccessRule>> {
     if (this.cache && Date.now() - this.cache.at < 30_000) return this.cache.rules;
@@ -166,6 +173,7 @@ export class GameAccessService {
    * Logs a play for gated games so free daily plays are counted.
    */
   async assertCanPlay(userId: string | undefined, key: GameKey): Promise<void> {
+    await this.assertArcadeModule(userId);
     const rules = await this.getRules();
     const rule = rules[key];
     if (!rule.enabled) {

@@ -75,7 +75,10 @@ export class SubscriptionsService {
       }
     > = {};
 
+    let previous: (typeof plans)[number] | null = null;
     for (const plan of plans) {
+      const autoLines = buildPlanLines(plan, previous);
+      previous = plan;
       formatted[plan.code] = {
         name: plan.name,
         description: plan.description || null,
@@ -94,7 +97,8 @@ export class SubscriptionsService {
           pqGenerate: plan.dailyPqLimit,
           aiTutor: plan.dailyAiTutorLimit,
         },
-        features: plan.features.map((f) => f.feature),
+        // Built from the plan's real limits/modules, then the super admin's own extra bullets.
+        features: [...autoLines, ...extraBullets(plan, autoLines)],
       };
     }
 
@@ -443,4 +447,96 @@ export class SubscriptionsService {
       this.logger.warn('Referral commission attribution skipped or already processed', error);
     }
   }
+}
+
+type PlanRow = {
+  name: string;
+  price: number;
+  yearlyPriceNaira: number;
+  enabledModules: string[] | null;
+  dailyNoteLimit: number;
+  dailyStudyPlanLimit: number;
+  dailyQuizLimit: number;
+  dailyPqLimit: number;
+  dailyAiTutorLimit: number;
+  features: { feature: string }[];
+};
+
+/** Short names for the plan cards, in display order. */
+const MODULE_SHORT: [string, string][] = [
+  ['AI_STUDY_TOOLS', 'AI tutor & note tools'],
+  ['STUDY_PLANNER', 'study planner'],
+  ['PQ_PREDICTOR', 'past-question predictor'],
+  ['VISION_OCR', 'photo & scanned-PDF scanning (OCR)'],
+  ['STUDY_COMMUNITIES', 'study communities & DMs'],
+  ['ELIBRARY_MARKETPLACE', 'e-library & bookstore'],
+  ['GAMES_ARCADE', 'games arcade'],
+  ['INTER_SCHOOL_OLYMPIADS', 'national olympiads'],
+];
+
+const qty = (n: number, one: string, many: string) =>
+  n < 0 ? `unlimited ${many}` : `${n} ${n === 1 ? one : many}`;
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+/** "5 AI quizzes a day", but just "Unlimited AI quizzes" when nothing is capped. */
+const perDay = (bits: string[], nums: number[]) => `${cap(listJoin(bits))}${nums.some((n) => n > 0) ? ' a day' : ''}`;
+const listJoin = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/** Card lines that always match the plan's settings (limits, modules, yearly saving). */
+function buildPlanLines(plan: PlanRow, previous: PlanRow | null): string[] {
+  const lines: string[] = [];
+  if (plan.dailyNoteLimit !== 0) {
+    lines.push(perDay([qty(plan.dailyNoteLimit, 'AI note summary', 'AI note summaries')], [plan.dailyNoteLimit]));
+  }
+  const studyBits = [
+    plan.dailyQuizLimit !== 0 ? qty(plan.dailyQuizLimit, 'AI quiz', 'AI quizzes') : '',
+    plan.dailyPqLimit !== 0 ? qty(plan.dailyPqLimit, 'past-question prediction', 'past-question predictions') : '',
+  ].filter(Boolean);
+  if (studyBits.length) lines.push(perDay(studyBits, [plan.dailyQuizLimit, plan.dailyPqLimit]));
+  const planBits = [
+    plan.dailyStudyPlanLimit !== 0 ? qty(plan.dailyStudyPlanLimit, 'study plan', 'study plans') : '',
+    plan.dailyAiTutorLimit !== 0 ? qty(plan.dailyAiTutorLimit, 'AI tutor message', 'AI tutor messages') : '',
+  ].filter(Boolean);
+  if (planBits.length) lines.push(perDay(planBits, [plan.dailyStudyPlanLimit, plan.dailyAiTutorLimit]));
+
+  const mods = new Set(plan.enabledModules || []);
+  const prevMods = new Set(previous?.enabledModules || []);
+  if (!previous) {
+    const inc = MODULE_SHORT.filter(([k]) => mods.has(k)).map(([, l]) => l);
+    if (inc.length) lines.push(`Includes ${listJoin(inc)}`);
+  } else {
+    const added = MODULE_SHORT.filter(([k]) => mods.has(k) && !prevMods.has(k)).map(([, l]) => l);
+    lines.push(added.length ? `Everything in ${previous.name}, plus ${listJoin(added)}` : `Everything in ${previous.name}`);
+  }
+
+  if (plan.price > 0 && plan.yearlyPriceNaira > 0) {
+    const months = Math.round((plan.price * 12 - plan.yearlyPriceNaira) / plan.price);
+    if (months >= 1) lines.push(`Yearly: ${months} month${months === 1 ? '' : 's'} free`);
+  }
+  return lines;
+}
+
+/**
+ * The super admin's own bullets, minus lines the automatic ones already cover (numbers that
+ * could go stale) and lines that mention a module this plan doesn't include.
+ */
+function extraBullets(plan: PlanRow, autoLines: string[]): string[] {
+  const mods = new Set(plan.enabledModules || []);
+  const auto = autoLines.join(' ').toLowerCase();
+  const alreadySaid: RegExp[] = [
+    ...(auto.includes('(ocr)') ? [/ocr|scann/i] : []),
+    ...(auto.includes('olympiads') ? [/^[^,]*olympiads?( access| support)?$/i] : []),
+  ];
+  const covered = /note summar|ai quiz|past-question prediction|study plan|tutor message|months? free/i;
+  const needs: [RegExp, string][] = [
+    [/communit|lounge|\bdms?\b/i, 'STUDY_COMMUNITIES'],
+    [/olympiad/i, 'INTER_SCHOOL_OLYMPIADS'],
+    [/\bocr\b|scann|photo scan/i, 'VISION_OCR'],
+    [/e-?library|bookstore/i, 'ELIBRARY_MARKETPLACE'],
+  ];
+  return plan.features
+    .map((f) => f.feature.trim())
+    .filter(Boolean)
+    .filter((t) => !covered.test(t))
+    .filter((t) => needs.every(([re, mod]) => !re.test(t) || mods.has(mod)))
+    .filter((t) => alreadySaid.every((re) => !re.test(t)));
 }

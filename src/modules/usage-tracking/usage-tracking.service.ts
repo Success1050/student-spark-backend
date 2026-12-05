@@ -11,7 +11,8 @@ export type TrackedAction =
   | 'study_plan_generate'
   | 'pq_generate'
   | 'quiz_generate'
-  | 'past_question_upload';
+  | 'past_question_upload'
+  | 'ai_tutor';
 
 const PLAN_LIMITS: Record<
   TrackedAction,
@@ -22,6 +23,7 @@ const PLAN_LIMITS: Record<
   pq_generate: { free: 2, premium: 5, pro: Infinity },
   quiz_generate: { free: 2, premium: 5, pro: Infinity },
   past_question_upload: { free: 2, premium: 5, pro: Infinity },
+  ai_tutor: { free: 10, premium: 50, pro: Infinity },
 };
 
 @Injectable()
@@ -101,7 +103,8 @@ export class UsageTrackingService {
     const schoolId = user.memberships?.[0]?.schoolId || user.schoolId || null;
     if (schoolId && this.entitlements) {
       const snap = await this.entitlements.getSchoolEntitlementSnapshot(schoolId);
-      if (snap && !snap.isPlanExpired && !snap.isFreeTier) return true;
+      // School Free Launch Mode unlocks everything for the school's members.
+      if (snap && (!snap.billingEnforced || (!snap.isPlanExpired && !snap.isFreeTier))) return true;
     }
 
     if (this.entitlements) {
@@ -236,7 +239,9 @@ export class UsageTrackingService {
               ? indSnap.dailyLimits.studyPlan
               : actionType === 'quiz_generate'
                 ? indSnap.dailyLimits.quizGenerate
-                : indSnap.dailyLimits.pqGenerate;
+                : actionType === 'ai_tutor'
+                  ? indSnap.dailyLimits.aiTutor
+                  : indSnap.dailyLimits.pqGenerate;
 
         limit = mappedLimit < 0 ? Infinity : mappedLimit;
       }

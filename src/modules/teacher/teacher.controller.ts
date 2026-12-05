@@ -15,9 +15,11 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { TeacherClassScopeGuard } from '../../common/guards/teacher-class-scope.guard.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['teacher', 'api/teacher'])
-@UseGuards(RolesGuard, TeacherClassScopeGuard)
+@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard)
 export class TeacherController {
   constructor(private readonly teacherService: TeacherService) {}
 
@@ -110,6 +112,7 @@ export class TeacherController {
   /**
    * GET /teacher/notes
    */
+  @RequireSchoolModule('CLASS_NOTES')
   @Get('notes')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getTeacherNotes(
@@ -122,6 +125,7 @@ export class TeacherController {
   /**
    * POST /teacher/notes
    */
+  @RequireSchoolModule('CLASS_NOTES')
   @Post('notes')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_NOTE_DISTRIBUTED', 'Note')
@@ -150,6 +154,7 @@ export class TeacherController {
   /**
    * POST /teacher/notes/generate
    */
+  @RequireSchoolModule('CLASS_NOTES')
   @Post('notes/generate')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_NOTE_GENERATED', 'Note')
@@ -169,6 +174,7 @@ export class TeacherController {
   /**
    * PATCH /teacher/notes/:id
    */
+  @RequireSchoolModule('CLASS_NOTES')
   @Patch('notes/:id')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_NOTE_UPDATED', 'Note')
@@ -189,6 +195,7 @@ export class TeacherController {
   /**
    * DELETE /teacher/notes/:id
    */
+  @RequireSchoolModule('CLASS_NOTES')
   @Delete('notes/:id')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_NOTE_DELETED', 'Note')
@@ -269,6 +276,7 @@ export class TeacherController {
   /**
    * GET /teacher/cbt
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Get('cbt')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getTeacherCBTs(
@@ -282,6 +290,7 @@ export class TeacherController {
    * POST /teacher/cbt/generate-questions
    * AI-generate CBT MCQs from uploaded note file (PDF/DOCX/TXT), existing course note, or pasted text
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Post('cbt/generate-questions')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   generateCBTQuestions(
@@ -305,6 +314,7 @@ export class TeacherController {
   /**
    * POST /teacher/cbt
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Post('cbt')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CBT_ASSESSMENT_PUBLISHED', 'Quiz')
@@ -333,6 +343,7 @@ export class TeacherController {
   /**
    * GET /teacher/cbt/:id/submissions
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Get('cbt/:id/submissions')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getCBTSubmissions(@UserId() userId: string, @Param('id') id: string) {
@@ -343,6 +354,7 @@ export class TeacherController {
    * POST /teacher/cbt/:id/submit
    * Student endpoint to submit CBT score
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Post('cbt/:id/submit')
   @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CBT_ASSESSMENT_SUBMITTED', 'CbtSubmission')
@@ -365,6 +377,7 @@ export class TeacherController {
    * GET /teacher/student/assessments
    * Student endpoint to fetch class notes and CBT quizzes
    */
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Get('student/assessments')
   @Roles('STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getStudentAssessments(@UserId() studentId: string) {

@@ -599,7 +599,7 @@ Reply ONLY with JSON: {"questions":[{"topic":"...","prompt":"...","options":["..
     const { start: weekFrom, end: weekTo } = weekRange(weekStart);
     const streakFrom = lagosMidnight(addDays(today, -400));
 
-    const [user, weekRows, completedDays, best, running, recent, tracks, ownSubjects] = await Promise.all([
+    const [user, weekRows, completedDays, best, running, recent, tracks, ownSubjects, lastSessions] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: userId }, select: { focusDailyGoalMinutes: true } }),
       this.prisma.focusSession.findMany({
         where: { userId, status: { not: 'RUNNING' }, startedAt: { gte: weekFrom, lt: weekTo } },
@@ -623,6 +623,12 @@ Reply ONLY with JSON: {"questions":[{"topic":"...","prompt":"...","options":["..
       }),
       this.prisma.examTrackEnrollment.findMany({ where: { userId }, select: { examCode: true, subjects: true } }),
       this.prisma.studySubject.findMany({ where: { userId }, select: { name: true }, take: 30 }).catch(() => [] as { name: string }[]),
+      this.prisma.focusSession.findMany({
+        where: { userId, status: { not: 'RUNNING' }, focusedSeconds: { gt: 0 } },
+        orderBy: { startedAt: 'desc' },
+        take: 10,
+        select: { id: true, subject: true, topic: true, focusedSeconds: true, plannedMinutes: true, status: true, startedAt: true },
+      }),
     ]);
 
     const goal = user?.focusDailyGoalMinutes ?? 60;
@@ -648,6 +654,16 @@ Reply ONLY with JSON: {"questions":[{"topic":"...","prompt":"...","options":["..
     while (dateSet.has(cursor)) {
       streak += 1;
       cursor = addDays(cursor, -1);
+    }
+
+    // Longest run of consecutive study days in the last ~400 days.
+    let bestStreak = 0;
+    let run = 0;
+    let prev: string | null = null;
+    for (const d of [...dateSet].sort()) {
+      run = prev && addDays(prev, 1) === d ? run + 1 : 1;
+      bestStreak = Math.max(bestStreak, run);
+      prev = d;
     }
 
     const suggestions: string[] = [];
@@ -677,6 +693,16 @@ Reply ONLY with JSON: {"questions":[{"topic":"...","prompt":"...","options":["..
           .sort((a, b) => b.minutes - a.minutes),
       },
       streak,
+      bestStreak: Math.max(bestStreak, streak),
+      recentSessions: lastSessions.map((r) => ({
+        id: r.id,
+        subject: r.subject,
+        topic: r.topic,
+        minutes: minutesOf(r.focusedSeconds),
+        plannedMinutes: r.plannedMinutes,
+        completed: r.status === 'COMPLETED',
+        startedAt: r.startedAt.toISOString(),
+      })),
       studiedToday: dateSet.has(today),
       bestSession: best
         ? { id: best.id, minutes: minutesOf(best.focusedSeconds), subject: best.subject, date: lagosDate(best.startedAt) }

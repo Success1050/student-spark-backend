@@ -17,9 +17,12 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { TeacherClassScopeGuard } from '../../common/guards/teacher-class-scope.guard.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['attendance', 'api/attendance'])
-@UseGuards(RolesGuard, TeacherClassScopeGuard)
+@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard)
+@RequireSchoolModule('ATTENDANCE')
 export class AttendanceController {
   constructor(private readonly attendanceService: AttendanceService) {}
 

@@ -296,10 +296,13 @@ export class AiTutorService {
       content: dto.question.trim(),
     });
 
-    const usage =
-      dto.userId && this.premium
-        ? await this.premium.consume(dto.userId, 'ask_note')
-        : null;
+    // The plan's "AI Tutor Turns/day" (school plan or own plan), then Spark Credits.
+    let usage: { usageId: string | null; creditsSpent: number; balanceAfter?: number } | null = null;
+    if (dto.userId && this.usageTracking) {
+      const quota = await this.usageTracking.verifyQuota(dto.userId, 'ai_tutor');
+      const usageId = quota.limit === Infinity ? null : await this.usageTracking.recordUsage(dto.userId, 'ai_tutor');
+      usage = { usageId, creditsSpent: quota.paidWithCredits ?? 0 };
+    }
 
     try {
       const rawContent = await this.openAi.chatMessagesCompletion({
@@ -350,8 +353,8 @@ export class AiTutorService {
         },
       };
     } catch (err: any) {
-      if (usage?.usageId && this.premium) {
-        await this.premium.rollback(usage.usageId).catch(() => undefined);
+      if (usage?.usageId && this.usageTracking) {
+        await this.usageTracking.rollbackUsage(usage.usageId).catch(() => undefined);
       }
       this.logger.error('Failed to generate AI tutor response', err);
       return {

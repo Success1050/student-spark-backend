@@ -3,6 +3,9 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
 import { SparkCreditsService } from '../credits/spark-credits.service.js';
 
+/** Features that read photos with Vision OCR (need the plan's VISION_OCR module, or credits). */
+const VISION_FEATURES = new Set<string>(['pq_scan']);
+
 /**
  * Premium study features. They are NEVER covered by a school's plan: a student needs their own
  * plan (Premium Scholar / Pro Scholar), or Spark Credits once the plan's daily allowance is used.
@@ -29,7 +32,7 @@ export const PREMIUM_STUDY_LABELS: Record<PremiumStudyFeature, string> = {
   timed_exam: 'Timed mock exam',
   spark_drill: 'Daily Spark Drill',
   topic_fix: '"Fix it" weak-topic drill',
-  ask_note: 'AI Tutor & Ask this note',
+  ask_note: 'Ask this note',
   study_pack: 'Study pack (flashcards, formula sheet, formats)',
   model_answer: 'Past question model answers',
   pq_scan: 'Scan a past question paper',
@@ -138,7 +141,14 @@ export class PremiumStudyService {
    * The student's PERSONAL tier. A school plan never counts here. While FREE LAUNCH MODE is on
    * for independent learners, everyone is treated as unlimited.
    */
-  async tierOf(userId: string): Promise<{ tier: PremiumTier; unlimited: boolean; planName: string; isSchoolStudent: boolean }> {
+  async tierOf(userId: string): Promise<{
+    tier: PremiumTier;
+    unlimited: boolean;
+    planName: string;
+    isSchoolStudent: boolean;
+    /** Independent learner whose plan doesn't include the Vision OCR module. */
+    visionLocked?: boolean;
+  }> {
     const [flags, user] = await Promise.all([
       this.entitlements.getBillingEnforcementFlags(),
       this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, plan: true, subscriptionEnd: true, schoolId: true } }),
@@ -147,12 +157,20 @@ export class PremiumStudyService {
     if (String(user?.role || '').toUpperCase() === 'SUPER_ADMIN') return { tier: 'pro', unlimited: true, planName: 'Admin', isSchoolStudent };
     if (!flags.enforceIndependentSubscriptions) return { tier: 'pro', unlimited: true, planName: 'Free launch', isSchoolStudent };
     const snap = await this.entitlements.getIndependentEntitlementSnapshot(userId);
-    if (!snap || snap.isFreeTier || snap.isPlanExpired) return { tier: 'free', unlimited: false, planName: snap?.planName || 'Free', isSchoolStudent };
+    const visionLocked = !isSchoolStudent && Boolean(snap) && !(snap!.enabledModules || []).includes('VISION_OCR');
+    if (!snap || snap.isFreeTier || snap.isPlanExpired) {
+      return { tier: 'free', unlimited: false, planName: snap?.planName || 'Free', isSchoolStudent, visionLocked };
+    }
     const code = String(snap.planCode || '').toLowerCase();
-    return { tier: code === 'pro' ? 'pro' : 'premium', unlimited: false, planName: snap.planName, isSchoolStudent };
+    return { tier: code === 'pro' ? 'pro' : 'premium', unlimited: false, planName: snap.planName, isSchoolStudent, visionLocked };
   }
 
-  private limitFor(rule: PremiumStudyRule, tier: PremiumTier): number | null {
+  /**
+   * Daily free uses. Photo scanning needs the plan's Vision OCR module: without it there are no
+   * free scans, but Spark Credits can still pay for each one.
+   */
+  private limitFor(rule: PremiumStudyRule, tier: PremiumTier, feature?: PremiumStudyFeature, visionLocked?: boolean): number | null {
+    if (feature && VISION_FEATURES.has(feature) && visionLocked) return 0;
     const n = tier === 'pro' ? rule.proDaily : tier === 'premium' ? rule.premiumDaily : rule.freeDaily;
     return n < 0 ? null : n;
   }
@@ -180,7 +198,7 @@ export class PremiumStudyService {
     const balance = user?.sparkCredits ?? 0;
     const autoUse = user?.autoUseCredits ?? true;
     const features: PremiumFeatureAccess[] = PREMIUM_STUDY_FEATURES.map((key) => {
-      const limit = tierInfo.unlimited ? null : this.limitFor(rules[key], tierInfo.tier);
+      const limit = tierInfo.unlimited ? null : this.limitFor(rules[key], tierInfo.tier, key, tierInfo.visionLocked);
       const usedCount = used[usageKey(key)] || 0;
       const left = limit === null ? null : Math.max(0, limit - usedCount);
       const creditCost = settings.costs[key] ?? 1;
@@ -216,7 +234,8 @@ export class PremiumStudyService {
   async consume(userId: string, feature: PremiumStudyFeature): Promise<{ usageId: string; creditsSpent: number; balanceAfter?: number }> {
     if (!userId) throw new ForbiddenException({ code: 'AUTH', message: 'Please sign in.' });
     const [rules, tierInfo] = await Promise.all([this.getRules(), this.tierOf(userId)]);
-    const limit = tierInfo.unlimited ? null : this.limitFor(rules[feature], tierInfo.tier);
+    const limit = tierInfo.unlimited ? null : this.limitFor(rules[feature], tierInfo.tier, feature, tierInfo.visionLocked);
+    const visionBlock = Boolean(VISION_FEATURES.has(feature) && tierInfo.visionLocked && !tierInfo.unlimited);
     let creditsSpent = 0;
     let balanceAfter: number | undefined;
     if (limit !== null) {
@@ -237,7 +256,10 @@ export class PremiumStudyService {
             canBuyCredits: cover.enabled,
             canSubscribe: tierInfo.tier !== 'pro',
             limitReached: true,
-            message: this.limitMessage(feature, tierInfo.tier, limit, cover, tierInfo.isSchoolStudent),
+            ...(visionBlock ? { requiredModules: ['VISION_OCR'] } : {}),
+            message: visionBlock
+              ? this.visionMessage(tierInfo.planName, cover)
+              : this.limitMessage(feature, tierInfo.tier, limit, cover, tierInfo.isSchoolStudent),
           });
         }
         const paid = await this.credits.spend(userId, feature, cover.cost);
@@ -271,6 +293,15 @@ export class PremiumStudyService {
     if (row && row.creditsSpent > 0) {
       await this.credits.refund(row.userId, row.creditsSpent, row.actionType.replace(/^ps:/, '')).catch(() => undefined);
     }
+  }
+
+  private visionMessage(planName: string, cover: { enabled: boolean; cost: number; balance: number; autoUse: boolean }) {
+    const head = `Photo scanning (Vision OCR) isn't included in your ${planName || 'current'} plan.`;
+    if (!cover.enabled) return `${head} Upgrade to Premium Scholar or Pro Scholar to unlock it.`;
+    if (cover.balance >= cover.cost && !cover.autoUse) {
+      return `${head} Turn on "Use credits automatically" to scan for ${cover.cost} Spark Credit${cover.cost === 1 ? '' : 's'}, or upgrade.`;
+    }
+    return `${head} Scan for ${cover.cost} Spark Credit${cover.cost === 1 ? '' : 's'} (you have ${cover.balance}) or upgrade to Premium Scholar or Pro Scholar.`;
   }
 
   private limitMessage(

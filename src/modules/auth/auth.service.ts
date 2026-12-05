@@ -46,6 +46,33 @@ export class AuthService {
     private readonly sessions: AuthSessionsService,
   ) {}
 
+  /**
+   * Plan seat limit for students joining with a school code (only while school subscriptions are
+   * enforced). Same counting as SchoolsService.getSeatUsage.
+   */
+  private async assertStudentSeatFree(schoolId: string) {
+    const flags = await this.entitlements.getBillingEnforcementFlags();
+    if (!flags.enforceInstitutionSubscriptions) return;
+    const [school, limits] = await Promise.all([
+      this.prisma.school.findUnique({ where: { id: schoolId }, select: { name: true } }),
+      this.entitlements.getSeatLimits(schoolId),
+    ]);
+    const limit = limits.students;
+    if (!school || limit === null) return;
+    const [members, profiles] = await Promise.all([
+      this.prisma.membership.count({ where: { schoolId, role: 'STUDENT' } }),
+      this.prisma.studentProfile.count({ where: { schoolId } }),
+    ]);
+    if (Math.max(members, profiles) + 1 > limit) {
+      throw new ForbiddenException({
+        code: 'SEAT_LIMIT_REACHED',
+        kind: 'students',
+        limit,
+        message: `${school.name} has no free student places on its StudentSpark plan right now. Ask your school to add more seats, or sign up without the school code for now.`,
+      });
+    }
+  }
+
   private assertSchoolNotSuspended(
     school:
       | {
@@ -238,6 +265,20 @@ export class AuthService {
           ? 'PARENT'
           : 'STUDENT';
 
+    if (schoolId && userRole === 'TEACHER') {
+      // A school code must never make someone staff: teachers are added by their school admin
+      // (which also checks the plan's staff seats).
+      throw new BadRequestException(
+        "Teachers are added by their school's admin. Sign up without the school code, then ask your school admin to add you.",
+      );
+    }
+    if (schoolId && userRole === 'PARENT') {
+      // Parents link to their children, not to the school itself.
+      schoolId = null;
+      classId = null;
+    }
+    if (schoolId) await this.assertStudentSeatFree(schoolId);
+
     const createdUser = await this.prisma.user.create({
       data: {
         email,
@@ -249,6 +290,8 @@ export class AuthService {
         referredById,
         schoolId,
         classId,
+        // Joined with a school code: a real school membership, so the student counts toward seats.
+        ...(schoolId ? { memberships: { create: { schoolId, role: 'STUDENT', isDefault: true } } } : {}),
         wallet: {
           create: {
             availableBalanceKobo: 0,

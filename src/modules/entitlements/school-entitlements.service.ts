@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import {
   InstitutionType,
   SchoolModule,
@@ -397,6 +397,39 @@ export class SchoolEntitlementsService {
     return status;
   }
 
+  /**
+   * The school's seat limits: its plan, or (no plan assigned) the default free tier for its
+   * category, so an unassigned school isn't unlimited once subscriptions are enforced.
+   * null = no limit configured at all.
+   */
+  async getSeatLimits(schoolId: string): Promise<{ planName: string | null; students: number | null; staff: number | null }> {
+    const school = await this.prisma.school.findUnique({
+      where: { id: schoolId },
+      select: {
+        maxSeats: true,
+        institutionType: true,
+        tier: { select: { name: true, maxStudentSeats: true, maxStaffSeats: true } },
+      },
+    });
+    if (!school) return { planName: null, students: null, staff: null };
+    if (school.tier) {
+      return {
+        planName: school.tier.name,
+        students: school.maxSeats || school.tier.maxStudentSeats,
+        staff: school.tier.maxStaffSeats,
+      };
+    }
+    const isTertiary =
+      school.institutionType === InstitutionType.UNIVERSITY || school.institutionType === InstitutionType.POLYTECHNIC;
+    const free = await this.prisma.schoolSubscriptionTier.findFirst({
+      where: { isDefaultFree: true, isActive: true, institutionCategory: { in: [isTertiary ? 'TERTIARY' : 'NON_TERTIARY', 'ALL'] } },
+      orderBy: { createdAt: 'asc' },
+      select: { name: true, maxStudentSeats: true, maxStaffSeats: true },
+    });
+    if (!free) return { planName: null, students: null, staff: null };
+    return { planName: free.name, students: school.maxSeats || free.maxStudentSeats, staff: free.maxStaffSeats };
+  }
+
   async getSchoolEntitlementSnapshot(
     schoolId: string,
   ): Promise<SchoolEntitlementSnapshot | null> {
@@ -555,6 +588,49 @@ export class SchoolEntitlementsService {
 
     this.schoolCache.set(schoolId, snapshot);
     return snapshot;
+  }
+
+  /**
+   * Same rule as SchoolModuleGuard, for code paths the HTTP guard can't reach (websockets etc.).
+   * School users: their school's plan when institution billing is enforced. Independent learners:
+   * their own plan when independent billing is enforced (only for modules plans can include).
+   * Throws 403 MODULE_LOCKED.
+   */
+  async assertModuleForUser(userId: string | undefined, module: string): Promise<void> {
+    if (!userId) return;
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        role: true,
+        schoolId: true,
+        memberships: { orderBy: { isDefault: 'desc' }, take: 1, select: { schoolId: true } },
+      },
+    });
+    if (!user || String(user.role || '').toUpperCase() === 'SUPER_ADMIN') return;
+    const schoolId = user.memberships?.[0]?.schoolId || user.schoolId || null;
+    if (schoolId) {
+      const snap = await this.getSchoolEntitlementSnapshot(schoolId);
+      if (!snap || !snap.billingEnforced || (snap.enabledModules as string[]).includes(module)) return;
+      throw new ForbiddenException({
+        code: 'MODULE_LOCKED',
+        requiredModules: [module],
+        isPlanExpired: Boolean(snap.isPlanExpired),
+        tierName: snap.tierName,
+        message: snap.isPlanExpired
+          ? `Your institution's plan (${snap.tierName}) has expired. Please contact your School Administrator to renew.`
+          : `Your institution's plan (${snap.tierName}) doesn't include this feature. Please contact your School Administrator to upgrade.`,
+      });
+    }
+    if (!(ALL_INDEPENDENT_FEATURE_KEYS as string[]).includes(module)) return;
+    const ind = await this.getIndependentEntitlementSnapshot(userId);
+    if (!ind || !ind.billingEnforced || ind.enabledModules.includes(module as IndependentFeatureKey)) return;
+    throw new ForbiddenException({
+      code: 'MODULE_LOCKED',
+      requiredModules: [module],
+      isPlanExpired: Boolean(ind.isPlanExpired),
+      tierName: ind.planName,
+      message: `Your current plan (${ind.planName}) doesn't include this feature. Upgrade your plan to unlock it.`,
+    });
   }
 
   async getIndependentEntitlementSnapshot(

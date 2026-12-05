@@ -21,9 +21,11 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { TeacherClassScopeGuard } from '../../common/guards/teacher-class-scope.guard.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['assessments-grading', 'api/assessments-grading'])
-@UseGuards(RolesGuard, TeacherClassScopeGuard)
+@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard)
 export class AssessmentsGradingController {
   constructor(
     private readonly gradingService: AssessmentsGradingService,
@@ -241,6 +243,7 @@ export class AssessmentsGradingController {
     return this.gradingService.getSchoolAssessmentConfig(userId, schoolId);
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Patch('schools/:schoolId/config')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SCHOOL_ASSESSMENT_CONFIG_UPDATED', 'AssessmentConfig')
@@ -256,6 +259,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('subjects/:subjectId/gradebook')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getSubjectGradebook(
@@ -266,6 +270,7 @@ export class AssessmentsGradingController {
     return this.gradingService.getSubjectGradebook(userId, subjectId, termId);
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Patch('subjects/:subjectId/config')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ASSESSMENT_CONFIG_UPDATED', 'AssessmentConfig')
@@ -277,6 +282,7 @@ export class AssessmentsGradingController {
     return this.gradingService.upsertAssessmentConfig(userId, subjectId, body);
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Post('subjects/:subjectId/grades')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUBJECT_GRADES_RECORDED', 'StudentSubjectGrade')
@@ -288,6 +294,7 @@ export class AssessmentsGradingController {
     return this.gradingService.saveSubjectGrades(userId, subjectId, body);
   }
 
+  @RequireSchoolModule('CBT_ASSESSMENTS')
   @Post('subjects/:subjectId/import-cbt')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CBT_SCORES_IMPORTED_TO_GRADEBOOK', 'StudentSubjectGrade')
@@ -304,6 +311,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/broadsheet')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getBroadsheet(
@@ -318,6 +326,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Post('classes/:classId/publish')
   @Roles('SCHOOL_ADMIN', 'TEACHER', 'SUPER_ADMIN')
   @AuditAction('CLASS_RESULTS_PUBLISHED', 'TerminalReportCard')
@@ -329,6 +338,7 @@ export class AssessmentsGradingController {
     return this.gradingService.publishClassResults(userId, classId, body);
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Post('classes/:classId/students/:studentId/draft-remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   draftStudentRemarks(
@@ -350,6 +360,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Patch('classes/:classId/students/:studentId/remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('REPORT_CARD_REMARKS_UPDATED', 'TerminalReportCard')
@@ -372,6 +383,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Post('classes/:classId/draft-all-remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('BULK_AI_REMARKS_DRAFTED', 'TerminalReportCard')
@@ -392,6 +404,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/traits')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getClassTraits(
@@ -402,6 +415,7 @@ export class AssessmentsGradingController {
     return this.gradingService.getClassTraitRatings(userId, classId, termId);
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Patch('classes/:classId/students/:studentId/traits')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('STUDENT_TRAITS_UPDATED', 'TerminalReportCard')
@@ -428,6 +442,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/students/:studentId/report-card')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getStudentClassReportCard(
@@ -444,6 +459,7 @@ export class AssessmentsGradingController {
     );
   }
 
+  @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('student/my-grades')
   @Roles('STUDENT', 'PARENT', 'TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   getMyGrades(

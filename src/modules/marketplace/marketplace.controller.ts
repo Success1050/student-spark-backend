@@ -6,6 +6,7 @@ import {
   Post,
   Query,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import { MarketplaceService } from './marketplace.service.js';
 import {
@@ -15,8 +16,11 @@ import {
   VerifyPurchaseDto,
 } from './dto/marketplace.dto.js';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['marketplace', 'api/marketplace'])
+@UseGuards(SchoolModuleGuard)
 export class MarketplaceController {
   constructor(private readonly marketplaceService: MarketplaceService) {}
 
@@ -88,11 +92,13 @@ export class MarketplaceController {
     return this.marketplaceService.recordDownload(id);
   }
 
+  @RequireSchoolModule('LECTURER_ROYALTIES')
   @Get('lecturer/royalties')
   getLecturerRoyalties(@UserId() userId: string) {
     return this.marketplaceService.getLecturerRoyaltiesSummary(userId);
   }
 
+  @RequireSchoolModule('LECTURER_ROYALTIES')
   @Post('lecturer/nuban')
   configureLecturerNuban(
     @UserId() userId: string,

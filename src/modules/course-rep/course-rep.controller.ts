@@ -6,12 +6,17 @@ import {
   Param,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { CourseRepService } from './course-rep.service.js';
 import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['course-rep', 'api/course-rep'])
+@UseGuards(SchoolModuleGuard)
+@RequireSchoolModule('COURSE_REP_PORTAL')
 export class CourseRepController {
   constructor(private readonly courseRepService: CourseRepService) {}
 

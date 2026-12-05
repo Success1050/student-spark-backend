@@ -99,11 +99,13 @@ export class SchoolsService {
     // Older accounts may have a profile but no membership row: count whichever is larger.
     const students = Math.max(studentMembers, studentProfiles);
     const staff = Math.max(staffMembers, teacherProfiles);
-    const studentLimit = school.tier ? school.maxSeats || school.tier.maxStudentSeats : null;
-    const staffLimit = school.tier ? school.tier.maxStaffSeats : null;
+    // No plan assigned: the default free tier's seats apply (not unlimited).
+    const limits = await this.entitlements.getSeatLimits(schoolId);
+    const studentLimit = limits.students;
+    const staffLimit = limits.staff;
     return {
       success: true,
-      planName: school.tier?.name || null,
+      planName: limits.planName || school.tier?.name || null,
       /** Limits only block new members once "Enforce School Subscriptions" is on. */
       enforced: flags.enforceInstitutionSubscriptions,
       students: { used: students, limit: studentLimit, left: studentLimit === null ? null : Math.max(0, studentLimit - students) },

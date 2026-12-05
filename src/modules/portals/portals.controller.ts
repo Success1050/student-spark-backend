@@ -137,6 +137,8 @@ export class PortalsController {
     return this.parentPortal.getParentDashboard(userId);
   }
 
+  @UseGuards(SchoolModuleGuard)
+  @RequireSchoolModule('PARENT_TERMINAL_REPORTS')
   @Get('parent/children/:studentId/report')
   getChildFullReport(
     @UserId() userId: string,

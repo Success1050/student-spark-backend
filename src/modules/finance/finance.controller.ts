@@ -31,9 +31,11 @@ import {
   VerifyOnlinePaymentDto,
 } from './dto/finance.dto.js';
 import { FinanceService } from './finance.service.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['finance', 'api/finance'])
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard)
 export class FinanceController {
   constructor(
     private readonly financeService: FinanceService,
@@ -227,6 +229,7 @@ export class FinanceController {
     return this.financeService.getFinanceConfigOptions(ctx.schoolId);
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('fee-structures')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'STUDENT', 'TEACHER', 'SUPER_ADMIN')
   async getFeeStructures(
@@ -251,6 +254,7 @@ export class FinanceController {
     });
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Post('fee-structures')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_CREATED', 'FeeStructure')
@@ -263,6 +267,7 @@ export class FinanceController {
     return this.financeService.createFeeStructure(ctx.schoolId, userId, ctx.role, dto);
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Patch('fee-structures/:id')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_UPDATED', 'FeeStructure')
@@ -282,6 +287,7 @@ export class FinanceController {
     );
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Patch('fee-structures/:id/approve')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_APPROVED', 'FeeStructure')
@@ -301,6 +307,7 @@ export class FinanceController {
     );
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Patch('fee-structures/:id/reject')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_REJECTED', 'FeeStructure')
@@ -320,6 +327,7 @@ export class FinanceController {
     );
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('students/invoices')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
   async getSchoolStudentInvoices(
@@ -347,6 +355,7 @@ export class FinanceController {
     });
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('receipts')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
   async getSchoolTransactionReceipts(
@@ -372,6 +381,7 @@ export class FinanceController {
     });
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('classes/:classId/payment-report')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
   async getClassPaymentReport(
@@ -396,6 +406,7 @@ export class FinanceController {
   // 3. STUDENT INVOICES & DIGITAL CLEARANCE CARD
   // ============================================================================
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('student/invoices')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async getStudentInvoices(
@@ -412,6 +423,7 @@ export class FinanceController {
     return this.financeService.getStudentInvoices(ctx.schoolId, targetStudentId, status);
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('student/clearance')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async getStudentClearance(
@@ -431,6 +443,7 @@ export class FinanceController {
   // 4. 4 PAYMENT CHANNELS: PAYSTACK, CASH, POS, TRANSFER PROOF
   // ============================================================================
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Post('paystack/init')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async initPaystackPayment(
@@ -451,6 +464,7 @@ export class FinanceController {
     return this.financeService.verifyOnlinePayment(schoolId || '', userId, dto);
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Post('walk-in')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('PAYMENT_RECORDED_WALKIN', 'FinancePayment')
@@ -463,6 +477,7 @@ export class FinanceController {
     return this.financeService.recordWalkInPayment(ctx.schoolId, userId, ctx.role, dto);
   }
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Post('transfer-evidence')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async submitTransferEvidence(
@@ -506,6 +521,7 @@ export class FinanceController {
   // 5. BULK BANK STATEMENT CSV RECONCILIATION
   // ============================================================================
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Post('reconciliation/csv')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('BANK_RECONCILIATION_UPLOADED', 'ReconciliationBatch')
@@ -538,6 +554,7 @@ export class FinanceController {
   // 7. FINANCIAL ANALYTICS & DASHBOARD
   // ============================================================================
 
+  @RequireSchoolModule('FEE_COLLECTION')
   @Get('analytics')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   async getFinanceAnalytics(

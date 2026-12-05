@@ -19,9 +19,12 @@ import {
   TeacherConfirmPromotionDto,
 } from './dto/promotions.dto.js';
 import { PromotionsService } from './promotions.service.js';
+import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
+import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
 
 @Controller(['promotions', 'api/promotions'])
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard)
+@RequireSchoolModule('PROMOTIONS_ENGINE')
 export class PromotionsController {
   constructor(
     private readonly promotionsService: PromotionsService,
