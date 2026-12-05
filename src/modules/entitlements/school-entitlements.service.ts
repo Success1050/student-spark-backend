@@ -533,6 +533,10 @@ export class SchoolEntitlementsService {
           if (rawPlanExpired) {
             resolvedTierName = `${freeTier.name} (Plan Expired)`;
             resolvedTierCode = freeTier.code;
+          } else if (!school.tier) {
+            // No plan assigned: the school is on the default free plan, so show its real name.
+            resolvedTierName = freeTier.name;
+            resolvedTierCode = freeTier.code;
           }
         } else {
           baseModules = isTertiary
