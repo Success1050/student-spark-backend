@@ -8,14 +8,17 @@ import {
 import { AuditLogService } from './audit-log.service.js';
 import { Roles } from '../../common/decorators/roles.decorator.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['audit-logs', 'api/audit-logs'])
-@UseGuards(RolesGuard)
+@UseGuards(RolesGuard, AdminPermissionGuard)
 export class AuditLogController {
   constructor(private readonly auditLogService: AuditLogService) {}
 
   @Get()
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('SETTINGS')
   async getAuditLogs(
     @Query('schoolId') schoolId: string,
     @Query('userId') targetUserId: string,

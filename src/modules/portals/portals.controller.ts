@@ -26,8 +26,11 @@ import { PortalsService } from './portals.service.js';
 import { ParentPortalService } from './parent-portal.service.js';
 import { CircularsAndAdsService } from './circulars-and-ads.service.js';
 import { AdmissionsDirectoryService } from './admissions-directory.service.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['portals', 'api/portals'])
+@UseGuards(AdminPermissionGuard)
 export class PortalsController {
   constructor(
     private readonly portalsService: PortalsService,
@@ -84,6 +87,7 @@ export class PortalsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard, SchoolModuleGuard)
   @RequireSchoolModule('INSTITUTION_VACANCIES')
+  @RequireAdminPermission('VACANCIES')
   createSchoolVacancy(
     @UserId() userId: string,
     @Body()
@@ -106,6 +110,7 @@ export class PortalsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard, SchoolModuleGuard)
   @RequireSchoolModule('INSTITUTION_VACANCIES')
+  @RequireAdminPermission('VACANCIES')
   updateSchoolVacancy(
     @UserId() userId: string,
     @Param('id') id: string,
@@ -118,6 +123,7 @@ export class PortalsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard, SchoolModuleGuard)
   @RequireSchoolModule('INSTITUTION_VACANCIES')
+  @RequireAdminPermission('VACANCIES')
   deleteSchoolVacancy(@UserId() userId: string, @Param('id') id: string) {
     return this.portalsService.deleteSchoolVacancy(userId, id);
   }
@@ -164,6 +170,7 @@ export class PortalsController {
   @Get('school-parents')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   listSchoolParents(
     @UserId() userId: string,
     @Query('search') search?: string,
@@ -174,6 +181,7 @@ export class PortalsController {
   @Post('school-parents/provision')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   provisionOrLinkParent(
     @UserId() userId: string,
     @Body()
@@ -193,6 +201,7 @@ export class PortalsController {
   @Post('school-parents/auto-provision')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   autoProvisionParentsFromRoster(
     @UserId() userId: string,
     @Body() dto?: { defaultPassword?: string },
@@ -203,6 +212,7 @@ export class PortalsController {
   @Post('school-parents/:parentId/reset-password')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   resetParentPassword(
     @UserId() userId: string,
     @Param('parentId') parentId: string,
@@ -212,6 +222,7 @@ export class PortalsController {
   }
 
   @Delete('school-parents/links/:linkId')
+  @RequireAdminPermission('STUDENTS')
   unlinkParentChild(
     @UserId() userId: string,
     @Param('linkId') linkId: string,
@@ -237,6 +248,7 @@ export class PortalsController {
   @Post('circulars')
   @Roles('SCHOOL_ADMIN', 'TEACHER', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   createSchoolCircular(
     @UserId() userId: string,
     @Body()
@@ -257,6 +269,7 @@ export class PortalsController {
   @Delete('circulars/:id')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   deleteSchoolCircular(@UserId() userId: string, @Param('id') id: string) {
     return this.circularsAndAds.deleteSchoolCircular(userId, id);
   }
@@ -277,6 +290,7 @@ export class PortalsController {
   @Get('school-ads/mine')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   listMySchoolAds(@UserId() userId: string) {
     return this.circularsAndAds.listMySchoolAds(userId);
   }
@@ -284,6 +298,7 @@ export class PortalsController {
   @Post('school-ads/generate-banner')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   generateSchoolAdBannerWithAi(
     @UserId() userId: string,
     @Body()
@@ -300,6 +315,7 @@ export class PortalsController {
   @Post('school-ads')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   createSchoolAd(
     @UserId() userId: string,
     @Body()
@@ -322,6 +338,7 @@ export class PortalsController {
   @Patch('school-ads/:id')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   updateSchoolAd(
     @UserId() userId: string,
     @Param('id') id: string,
@@ -333,6 +350,7 @@ export class PortalsController {
   @Delete('school-ads/:id')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('COMMUNICATION')
   deleteSchoolAd(@UserId() userId: string, @Param('id') id: string) {
     return this.circularsAndAds.deleteSchoolAd(userId, id);
   }
@@ -369,6 +387,7 @@ export class PortalsController {
   @Patch('schools-directory/my-school/profile')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('SETTINGS')
   updateMySchoolDirectoryProfile(
     @UserId() userId: string,
     @Body() dto: Record<string, any>,
@@ -420,6 +439,7 @@ export class PortalsController {
   @Get('admissions/school-applications')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   listSchoolAdmissionApplications(
     @UserId() userId: string,
     @Query('status') status?: string,
@@ -432,6 +452,7 @@ export class PortalsController {
   @Patch('admissions/school-applications/:id/review')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(RolesGuard)
+  @RequireAdminPermission('STUDENTS')
   reviewAdmissionApplication(
     @UserId() userId: string,
     @Param('id') id: string,

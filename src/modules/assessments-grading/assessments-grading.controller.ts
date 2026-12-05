@@ -23,9 +23,11 @@ import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { TeacherClassScopeGuard } from '../../common/guards/teacher-class-scope.guard.js';
 import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
 import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['assessments-grading', 'api/assessments-grading'])
-@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard)
+@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard, AdminPermissionGuard)
 export class AssessmentsGradingController {
   constructor(
     private readonly gradingService: AssessmentsGradingService,
@@ -70,6 +72,7 @@ export class AssessmentsGradingController {
 
   @Get('schools/:schoolId/analytics')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN', 'TEACHER')
+  @RequireAdminPermission('RESULTS')
   getSessionTermAnalytics(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -85,6 +88,7 @@ export class AssessmentsGradingController {
   @Post('schools/:schoolId/sessions')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACADEMIC_SESSION_CREATED', 'AcademicSession')
+  @RequireAdminPermission('CLASSES')
   createSchoolSession(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -96,6 +100,7 @@ export class AssessmentsGradingController {
   @Post('schools/:schoolId/sessions/:sessionId/terms')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACADEMIC_TERM_CREATED', 'AcademicTerm')
+  @RequireAdminPermission('CLASSES')
   createSchoolTerm(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -113,6 +118,7 @@ export class AssessmentsGradingController {
   @Patch('schools/:schoolId/terms/:termId/activate')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACADEMIC_TERM_ACTIVATED', 'AcademicTerm')
+  @RequireAdminPermission('CLASSES')
   activateSchoolTerm(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -130,6 +136,7 @@ export class AssessmentsGradingController {
   @Patch('schools/:schoolId/terms/:termId/status')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACADEMIC_TERM_STATUS_UPDATED', 'AcademicTerm')
+  @RequireAdminPermission('CLASSES')
   updateSchoolTermStatus(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -156,6 +163,7 @@ export class AssessmentsGradingController {
   @Patch('schools/:schoolId/terms/:termId/dates')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACADEMIC_TERM_DATES_UPDATED', 'AcademicTerm')
+  @RequireAdminPermission('CLASSES')
   updateTermCalendarDates(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -178,6 +186,7 @@ export class AssessmentsGradingController {
   @Post('schools/:schoolId/terms/:termId/calendar-events')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CALENDAR_EVENT_CREATED', 'SchoolCalendarEvent')
+  @RequireAdminPermission('CLASSES')
   createCalendarEvent(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -202,6 +211,7 @@ export class AssessmentsGradingController {
   @Patch('schools/:schoolId/calendar-events/:eventId')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CALENDAR_EVENT_UPDATED', 'SchoolCalendarEvent')
+  @RequireAdminPermission('CLASSES')
   updateCalendarEvent(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -226,6 +236,7 @@ export class AssessmentsGradingController {
   @Delete('schools/:schoolId/calendar-events/:eventId')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CALENDAR_EVENT_DELETED', 'SchoolCalendarEvent')
+  @RequireAdminPermission('CLASSES')
   deleteCalendarEvent(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -236,6 +247,7 @@ export class AssessmentsGradingController {
 
   @Get('schools/:schoolId/config')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   getSchoolConfig(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -247,6 +259,7 @@ export class AssessmentsGradingController {
   @Patch('schools/:schoolId/config')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SCHOOL_ASSESSMENT_CONFIG_UPDATED', 'AssessmentConfig')
+  @RequireAdminPermission('RESULTS')
   updateSchoolConfig(
     @UserId() userId: string,
     @Param('schoolId') schoolId: string,
@@ -262,6 +275,7 @@ export class AssessmentsGradingController {
   @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('subjects/:subjectId/gradebook')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   getSubjectGradebook(
     @UserId() userId: string,
     @Param('subjectId') subjectId: string,
@@ -274,6 +288,7 @@ export class AssessmentsGradingController {
   @Patch('subjects/:subjectId/config')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ASSESSMENT_CONFIG_UPDATED', 'AssessmentConfig')
+  @RequireAdminPermission('RESULTS')
   updateConfig(
     @UserId() userId: string,
     @Param('subjectId') subjectId: string,
@@ -286,6 +301,7 @@ export class AssessmentsGradingController {
   @Post('subjects/:subjectId/grades')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUBJECT_GRADES_RECORDED', 'StudentSubjectGrade')
+  @RequireAdminPermission('RESULTS')
   saveSubjectGrades(
     @UserId() userId: string,
     @Param('subjectId') subjectId: string,
@@ -298,6 +314,7 @@ export class AssessmentsGradingController {
   @Post('subjects/:subjectId/import-cbt')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CBT_SCORES_IMPORTED_TO_GRADEBOOK', 'StudentSubjectGrade')
+  @RequireAdminPermission('RESULTS')
   importCbtScores(
     @UserId() userId: string,
     @Param('subjectId') subjectId: string,
@@ -314,6 +331,7 @@ export class AssessmentsGradingController {
   @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/broadsheet')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   getBroadsheet(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -330,6 +348,7 @@ export class AssessmentsGradingController {
   @Post('classes/:classId/publish')
   @Roles('SCHOOL_ADMIN', 'TEACHER', 'SUPER_ADMIN')
   @AuditAction('CLASS_RESULTS_PUBLISHED', 'TerminalReportCard')
+  @RequireAdminPermission('RESULTS')
   publishResults(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -341,6 +360,7 @@ export class AssessmentsGradingController {
   @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Post('classes/:classId/students/:studentId/draft-remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   draftStudentRemarks(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -364,6 +384,7 @@ export class AssessmentsGradingController {
   @Patch('classes/:classId/students/:studentId/remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('REPORT_CARD_REMARKS_UPDATED', 'TerminalReportCard')
+  @RequireAdminPermission('RESULTS')
   updateStudentRemarks(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -387,6 +408,7 @@ export class AssessmentsGradingController {
   @Post('classes/:classId/draft-all-remarks')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('BULK_AI_REMARKS_DRAFTED', 'TerminalReportCard')
+  @RequireAdminPermission('RESULTS')
   draftAllClassRemarks(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -407,6 +429,7 @@ export class AssessmentsGradingController {
   @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/traits')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   getClassTraits(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -419,6 +442,7 @@ export class AssessmentsGradingController {
   @Patch('classes/:classId/students/:studentId/traits')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('STUDENT_TRAITS_UPDATED', 'TerminalReportCard')
+  @RequireAdminPermission('RESULTS')
   updateStudentTraits(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -445,6 +469,7 @@ export class AssessmentsGradingController {
   @RequireSchoolModule('AUTO_GRADING_REPORT_CARDS')
   @Get('classes/:classId/students/:studentId/report-card')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   getStudentClassReportCard(
     @UserId() userId: string,
     @Param('classId') classId: string,

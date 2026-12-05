@@ -16,6 +16,10 @@ import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { SchoolEntitlementsService } from '../../entitlements/school-entitlements.service.js';
 import { EmailNotificationProvider } from '../../notifications/providers/email-notification.provider.js';
 import { normalizeGameAccess } from '../../games/game-access.service.js';
+import {
+  normalizeSupportContactInput,
+  readSupportContact,
+} from '../../support/support-contact.util.js';
 
 @Injectable()
 export class SuperAdminSettingsService {
@@ -402,5 +406,31 @@ export class SuperAdminSettingsService {
       temporaryPassword,
       message: 'SuperAdmin operator updated successfully.',
     };
+  }
+
+  /** Support contact shown in the apps and where platform tickets are emailed. */
+  async getSupportContact() {
+    return { success: true, contact: await readSupportContact(this.prisma) };
+  }
+
+  async updateSupportContact(actorId: string, dto: Record<string, unknown>) {
+    const data = normalizeSupportContactInput(dto || {});
+    if (Object.keys(data).length === 0) {
+      throw new BadRequestException('Nothing to update.');
+    }
+    const saved = await this.prisma.platformConfig.upsert({
+      where: { key: 'GLOBAL' },
+      create: { key: 'GLOBAL', ...data },
+      update: data,
+    });
+    void this.auditLog.record({
+      userId: actorId,
+      actorRole: 'SUPER_ADMIN',
+      action: 'SUPERADMIN_UPDATE_SUPPORT_CONTACT',
+      entityType: 'PlatformConfig',
+      entityId: saved.id,
+      metadata: { updatedKeys: Object.keys(data) },
+    });
+    return { success: true, contact: await readSupportContact(this.prisma), message: 'Support contact saved.' };
   }
 }

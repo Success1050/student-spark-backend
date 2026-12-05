@@ -143,7 +143,7 @@ export class StorageService {
   async uploadImageBuffer(
     fileBuffer: Buffer,
     fileName: string,
-    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' | 'school-logos' = 'sug-candidates',
+    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' | 'school-logos' | 'support-screenshots' = 'sug-candidates',
   ): Promise<{ filePath: string; publicUrl: string }> {
     this.logger.log(`Uploading image ${fileName} (${fileBuffer.byteLength} bytes) to Cloudinary/${folder}`);
 
@@ -200,7 +200,7 @@ export class StorageService {
    */
   async uploadProfileImage(
     file: { buffer?: Buffer; mimetype?: string; size?: number; originalname?: string } | undefined,
-    folder: 'avatars' | 'school-logos',
+    folder: 'avatars' | 'school-logos' | 'support-screenshots',
     ownerKey: string,
   ): Promise<string> {
     const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];

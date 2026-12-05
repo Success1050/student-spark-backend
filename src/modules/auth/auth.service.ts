@@ -182,6 +182,16 @@ export class AuthService {
     return { accessToken, refreshToken };
   }
 
+  /** What a school admin may use: restricted admins only see their areas (see ADMIN_PERMISSIONS). */
+  private adminAccessOf(role: string | null | undefined, membership: any) {
+    const isAdmin = String(role || '').toUpperCase() === 'SCHOOL_ADMIN';
+    const isRestrictedAdmin = isAdmin && Boolean(membership?.isRestrictedAdmin);
+    return {
+      isRestrictedAdmin,
+      adminPermissions: isRestrictedAdmin ? ((membership?.adminPermissions as string[]) || []) : [],
+    };
+  }
+
   private formatAuthUser(user: {
     id: string;
     email: string;
@@ -193,10 +203,13 @@ export class AuthService {
     classId: string | null;
     plan: string;
     referralCode: string;
+    passwordHash?: string | null;
   }) {
     return {
       id: user.id,
       user_id: user.id,
+      // Clients ask for the password before deleting the account only when one is set.
+      hasPassword: user.passwordHash === undefined ? undefined : Boolean(user.passwordHash),
       email: user.email,
       fullName: user.fullName || user.username || user.email.split('@')[0],
       full_name: user.fullName || user.username || user.email.split('@')[0],
@@ -388,7 +401,7 @@ export class AuthService {
    */
   private async codeOrSignIn(userId: string, membershipId: string | null, deviceId?: string | null) {
     const user = await this.loadSignInUser(userId);
-    if (!user) throw new UnauthorizedException('Invalid email or password');
+    if (!user || user.deletedAt) throw new UnauthorizedException('Invalid email or password');
     const membership =
       user.memberships?.find((m: any) => m.id === membershipId) ||
       user.memberships?.find((m: any) => m.isDefault) ||
@@ -452,9 +465,9 @@ export class AuthService {
     user: { id: string; email: string; fullName: string | null },
     membershipId: string | null = null,
   ) {
-    // Invalidate previous unused OTPs for this user
+    // Invalidate previous unused sign-in OTPs for this user (password reset codes are separate)
     await this.prisma.loginOtp.updateMany({
-      where: { userId: user.id, isUsed: false },
+      where: { userId: user.id, isUsed: false, purpose: 'LOGIN' },
       data: { isUsed: true },
     });
 
@@ -514,6 +527,7 @@ export class AuthService {
     const email = rawIdentifier.toLowerCase();
     const user = await this.prisma.user.findFirst({
       where: {
+        deletedAt: null,
         OR: [
           { email },
           { loginId: { equals: rawIdentifier, mode: 'insensitive' } },
@@ -576,7 +590,8 @@ export class AuthService {
       },
     });
 
-    if (!otpRecord) {
+    // Only sign-in codes here: password reset codes (purpose PASSWORD_RESET) never sign anyone in.
+    if (!otpRecord || otpRecord.purpose !== 'LOGIN' || otpRecord.user.deletedAt) {
       throw new UnauthorizedException('Invalid or expired verification session. Please sign in again.');
     }
 
@@ -622,6 +637,9 @@ export class AuthService {
     const activeSchool = targetMembership?.school || targetUser.school;
     const effectiveRole = targetMembership?.role || targetUser.role;
 
+    if (targetUser.deletedAt) {
+      throw new UnauthorizedException('This account has been deleted.');
+    }
     if (effectiveRole !== 'SUPER_ADMIN') {
       this.assertUserNotSuspended(targetUser, targetMembership);
       this.assertSchoolNotSuspended(activeSchool);
@@ -695,6 +713,7 @@ export class AuthService {
       strikeNoticeBody: activeSchool?.strikeNoticeBody || null,
       loginId: targetMembership?.loginId || targetUser.loginId || null,
       mustChangePassword,
+      ...this.adminAccessOf(effectiveRole, targetMembership),
     };
 
     return {
@@ -732,7 +751,7 @@ export class AuthService {
       include: { user: true },
     });
 
-    if (!otpRecord) {
+    if (!otpRecord || otpRecord.purpose !== 'LOGIN' || otpRecord.user.deletedAt) {
       throw new BadRequestException('Verification session expired. Please sign in again.');
     }
 
@@ -760,7 +779,7 @@ export class AuthService {
         memberships: { include: { school: true } },
       },
     });
-    if (!user) {
+    if (!user || user.deletedAt) {
       throw new UnauthorizedException('User no longer exists');
     }
 
@@ -788,6 +807,7 @@ export class AuthService {
       schoolId: activeSchool?.id || user.schoolId,
       schoolName: activeSchool?.name || null,
       institutionType: activeSchool?.institutionType || null,
+      ...this.adminAccessOf(effectiveRole, activeMembership),
     };
 
     return {
@@ -816,7 +836,7 @@ export class AuthService {
         memberships: {
           orderBy: { isDefault: 'desc' },
           take: 1,
-          select: { schoolId: true, status: true },
+          select: { schoolId: true, status: true, role: true, isRestrictedAdmin: true, adminPermissions: true },
         },
       },
     });
@@ -852,35 +872,13 @@ export class AuthService {
       billingEnforcement,
       entitlements,
       independentEntitlements,
+      adminAccess: this.adminAccessOf(user.memberships?.[0]?.role || user.role, user.memberships?.[0]),
       moduleCatalog: SCHOOL_MODULE_CATALOG,
       independentFeatureCatalog: INDEPENDENT_FEATURE_CATALOG,
     };
   }
 
-  async requestPasswordReset(email: string) {
-    if (!email?.trim()) {
-      throw new BadRequestException('Email is required');
-    }
-    const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({
-      where: { email: normalizedEmail },
-    });
-
-    if (user) {
-      await this.emailProvider
-        .sendEmail({
-          to: normalizedEmail,
-          subject: 'StudentSpark Password Reset Request',
-          html: `<p>Hi ${user.fullName || 'Scholar'},</p><p>Use the StudentSpark app to reset your password.</p>`,
-        })
-        .catch(() => undefined);
-    }
-
-    return {
-      success: true,
-      message: 'If that email is registered, a password reset link has been sent.',
-    };
-  }
+  // Forgot password lives in AccountService (account.service.ts).
 
   async institutionLogin(dto: InstitutionLoginDto) {
     const rawIdentifier = dto.identifier?.trim();
@@ -981,7 +979,7 @@ export class AuthService {
       }
     }
 
-    if (!targetUser || !targetUser.passwordHash) {
+    if (!targetUser || !targetUser.passwordHash || targetUser.deletedAt) {
       throw new UnauthorizedException('Invalid credentials. Check your Email/ID and password.');
     }
 
@@ -1046,23 +1044,7 @@ export class AuthService {
     };
   }
 
-  async deleteAccount(userId?: string, authHeader?: string) {
-    let targetUserId = userId;
-    if (!targetUserId && authHeader?.startsWith('Bearer ')) {
-      const sessionData = await this.getSessionFromToken(authHeader);
-      targetUserId = sessionData.user.id;
-    }
-
-    if (!targetUserId) {
-      throw new BadRequestException('User ID or Bearer token is required to delete account');
-    }
-
-    await this.prisma.user.delete({ where: { id: targetUserId } });
-    return {
-      success: true,
-      message: 'Account and all associated data deleted successfully',
-    };
-  }
+  // Delete account lives in AccountService (anonymises; never a hard delete).
 
   // =========================================================================
   // GOOGLE OAUTH 2.0 (STRICTLY INDEPENDENT ACCOUNTS ONLY)
@@ -1314,6 +1296,10 @@ export class AuthService {
           });
         }
 
+        if (existing.deletedAt) {
+          return this.appendQueryParams(redirectUri, { error: 'This account has been deleted.' });
+        }
+
         if (existing.isSuspended) {
           return this.appendQueryParams(redirectUri, {
             error: existing.suspensionReason
@@ -1482,6 +1468,9 @@ export class AuthService {
       );
     }
 
+    if (user.deletedAt) {
+      throw new UnauthorizedException('This account has been deleted.');
+    }
     this.assertUserNotSuspended(user);
 
     await this.prisma.loginOtp.update({

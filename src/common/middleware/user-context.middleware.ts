@@ -13,6 +13,8 @@ const EXEMPT_SUSPENSION_PATH_SEGMENTS = [
   '/auth/verify-login-otp',
   '/auth/resend-login-otp',
   '/auth/entitlements',
+  '/auth/forgot-password',
+  '/auth/reset-password',
   '/schools/lookup',
 ];
 
@@ -25,6 +27,7 @@ const SESSION_EXEMPT_PATH_SEGMENTS = [
   '/auth/register',
   '/auth/logout',
   '/auth/forgot-password',
+  '/auth/reset-password',
   '/schools/lookup',
 ];
 

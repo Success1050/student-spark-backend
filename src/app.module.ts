@@ -37,6 +37,7 @@ import { FinanceModule } from './modules/finance/finance.module.js';
 import { PromotionsModule } from './modules/promotions/promotions.module.js';
 import { TournamentsModule } from './modules/tournaments/tournaments.module.js';
 import { PortalsModule } from './modules/portals/portals.module.js';
+import { SupportModule } from './modules/support/support.module.js';
 import { UserContextMiddleware } from './common/middleware/user-context.middleware.js';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor.js';
@@ -88,6 +89,7 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     PromotionsModule,
     TournamentsModule,
     PortalsModule,
+    SupportModule,
   ],
   controllers: [AppController],
   providers: [

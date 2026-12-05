@@ -19,10 +19,23 @@ import { UserId } from '../../common/decorators/user-id.decorator.js';
 import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 import { TenantGuard } from '../../common/guards/tenant.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
+import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { SchoolAdminsService, type AdminActor } from './school-admins.service.js';
+
+/** Who is calling (for checks that depend on the target member). */
+function actorOf(user: any): AdminActor {
+  return { userId: String(user?.id || user?.sub || ''), role: user?.role, membershipId: user?.membershipId };
+}
 
 @Controller(['schools', 'api/schools'])
+@UseGuards(AdminPermissionGuard)
 export class SchoolsController {
-  constructor(private readonly schoolsService: SchoolsService) {}
+  constructor(
+    private readonly schoolsService: SchoolsService,
+    private readonly schoolAdmins: SchoolAdminsService,
+  ) {}
 
   @Public()
   @Get('lookup/:code')
@@ -47,6 +60,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('REVEAL_INSTITUTION_SECRET', 'School')
+  @RequireAdminPermission('SETTINGS')
   revealMasterSecret(
     @Param('schoolId') schoolId: string,
     @UserId() userId: string,
@@ -69,6 +83,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_ACADEMIC_UNIT', 'AcademicUnit')
+  @RequireAdminPermission('CLASSES')
   createAcademicUnit(
     @Param('schoolId') schoolId: string,
     @Body() dto: { name: string; code: string; unitType?: string; description?: string },
@@ -80,6 +95,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_ACADEMIC_UNIT', 'AcademicUnit')
+  @RequireAdminPermission('CLASSES')
   updateAcademicUnit(
     @Param('schoolId') schoolId: string,
     @Param('unitId') unitId: string,
@@ -92,6 +108,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('DELETE_ACADEMIC_UNIT', 'AcademicUnit')
+  @RequireAdminPermission('CLASSES')
   deleteAcademicUnit(
     @Param('schoolId') schoolId: string,
     @Param('unitId') unitId: string,
@@ -103,6 +120,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_DEPARTMENT', 'Department')
+  @RequireAdminPermission('CLASSES')
   createDepartment(
     @Param('schoolId') schoolId: string,
     @Body() dto: { name: string; code: string; unitId?: string },
@@ -114,6 +132,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_DEPARTMENT', 'Department')
+  @RequireAdminPermission('CLASSES')
   updateDepartment(
     @Param('schoolId') schoolId: string,
     @Param('deptId') deptId: string,
@@ -126,6 +145,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('DELETE_DEPARTMENT', 'Department')
+  @RequireAdminPermission('CLASSES')
   deleteDepartment(
     @Param('schoolId') schoolId: string,
     @Param('deptId') deptId: string,
@@ -137,6 +157,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_CLASS', 'SchoolClass')
+  @RequireAdminPermission('CLASSES')
   createSchoolClass(
     @Param('schoolId') schoolId: string,
     @Body()
@@ -170,6 +191,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_CLASS', 'SchoolClass')
+  @RequireAdminPermission('CLASSES')
   updateSchoolClass(
     @Param('schoolId') schoolId: string,
     @Param('classId') classId: string,
@@ -188,6 +210,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('DELETE_CLASS', 'SchoolClass')
+  @RequireAdminPermission('CLASSES')
   deleteSchoolClass(
     @Param('schoolId') schoolId: string,
     @Param('classId') classId: string,
@@ -199,6 +222,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('ASSIGN_CLASS_SUBJECTS', 'SchoolClass')
+  @RequireAdminPermission('CLASSES')
   assignSubjectsToClass(
     @Param('schoolId') schoolId: string,
     @Param('classId') classId: string,
@@ -220,6 +244,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_SUBJECT', 'SchoolSubject')
+  @RequireAdminPermission('CLASSES')
   createSchoolSubject(
     @Param('schoolId') schoolId: string,
     @Body()
@@ -240,6 +265,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_SUBJECT', 'SchoolSubject')
+  @RequireAdminPermission('CLASSES')
   updateSchoolSubject(
     @Param('schoolId') schoolId: string,
     @Param('subjectId') subjectId: string,
@@ -260,6 +286,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('DELETE_SUBJECT', 'SchoolSubject')
+  @RequireAdminPermission('CLASSES')
   deleteSchoolSubject(
     @Param('schoolId') schoolId: string,
     @Param('subjectId') subjectId: string,
@@ -279,6 +306,7 @@ export class SchoolsController {
 
   @Get(':schoolId/staff/:staffId')
   @UseGuards(TenantGuard)
+  @RequireAdminPermission('STAFF')
   getStaffDetails(
     @Param('schoolId') schoolId: string,
     @Param('staffId') staffId: string,
@@ -299,7 +327,12 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('RESET_MEMBER_PASSWORD', 'User')
-  resetMemberPassword(@Param('schoolId') schoolId: string, @Param('userId') userId: string) {
+  async resetMemberPassword(
+    @Param('schoolId') schoolId: string,
+    @Param('userId') userId: string,
+    @CurrentUser() user: any,
+  ) {
+    await this.schoolAdmins.assertCanManageMember(schoolId, actorOf(user), userId);
     return this.schoolsService.resetMemberPassword(schoolId, userId);
   }
 
@@ -307,7 +340,8 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_STAFF', 'TeacherProfile')
-  createStaff(
+  @RequireAdminPermission('STAFF')
+  async createStaff(
     @Param('schoolId') schoolId: string,
     @Body()
     dto: {
@@ -331,7 +365,9 @@ export class SchoolsController {
       assignedClassIds?: string[];
       assignedSubjectIds?: string[];
     },
+    @CurrentUser() user: any,
   ) {
+    await this.schoolAdmins.assertCanCreateStaffRole(schoolId, actorOf(user), dto?.role);
     return this.schoolsService.createSchoolStaff(schoolId, dto);
   }
 
@@ -339,6 +375,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_STAFF', 'TeacherProfile')
+  @RequireAdminPermission('STAFF')
   updateStaff(
     @Param('schoolId') schoolId: string,
     @Param('staffId') staffId: string,
@@ -367,6 +404,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('ASSIGN_STAFF_COURSES', 'TeacherProfile')
+  @RequireAdminPermission('STAFF')
   assignTeacherCourses(
     @Param('schoolId') schoolId: string,
     @Param('staffId') staffId: string,
@@ -408,6 +446,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_STUDENT', 'StudentProfile')
+  @RequireAdminPermission('STUDENTS')
   createStudent(
     @Param('schoolId') schoolId: string,
     @Body()
@@ -432,6 +471,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_STUDENT', 'StudentProfile')
+  @RequireAdminPermission('STUDENTS')
   updateStudent(
     @Param('schoolId') schoolId: string,
     @Param('studentProfileId') studentProfileId: string,
@@ -457,6 +497,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('ASSIGN_STUDENT_CLASS', 'StudentProfile')
+  @RequireAdminPermission('STUDENTS')
   assignStudentClass(
     @Param('schoolId') schoolId: string,
     @Param('studentProfileId') studentProfileId: string,
@@ -478,6 +519,7 @@ export class SchoolsController {
       limits: { fileSize: 25 * 1024 * 1024 },
     }),
   )
+  @RequireAdminPermission('STUDENTS')
   parseStudentImportFile(
     @Param('schoolId') schoolId: string,
     @UploadedFile() file?: { buffer?: Buffer; originalname?: string; mimetype?: string },
@@ -496,6 +538,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('BULK_IMPORT_STUDENTS', 'StudentProfile')
+  @RequireAdminPermission('STUDENTS')
   bulkImportStudents(
     @Param('schoolId') schoolId: string,
     @Body()
@@ -529,6 +572,7 @@ export class SchoolsController {
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_SCHOOL_LOGO', 'School')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
+  @RequireAdminPermission('SETTINGS')
   uploadSchoolLogo(
     @Param('schoolId') schoolId: string,
     @UploadedFile() file?: { buffer?: Buffer; mimetype?: string; size?: number },
@@ -540,6 +584,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('REMOVE_SCHOOL_LOGO', 'School')
+  @RequireAdminPermission('SETTINGS')
   removeSchoolLogo(@Param('schoolId') schoolId: string) {
     return this.schoolsService.removeSchoolLogo(schoolId);
   }
@@ -550,11 +595,13 @@ export class SchoolsController {
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_MEMBER_PHOTO', 'User')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }))
-  uploadMemberAvatar(
+  async uploadMemberAvatar(
+    @CurrentUser() user: any,
     @Param('schoolId') schoolId: string,
     @Param('userId') memberUserId: string,
     @UploadedFile() file?: { buffer?: Buffer; mimetype?: string; size?: number },
   ) {
+    await this.schoolAdmins.assertCanManageMember(schoolId, actorOf(user), memberUserId);
     return this.schoolsService.uploadMemberAvatar(schoolId, memberUserId, file);
   }
 
@@ -562,10 +609,12 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('REMOVE_MEMBER_PHOTO', 'User')
-  removeMemberAvatar(
+  async removeMemberAvatar(
     @Param('schoolId') schoolId: string,
     @Param('userId') memberUserId: string,
+    @CurrentUser() user: any,
   ) {
+    await this.schoolAdmins.assertCanManageMember(schoolId, actorOf(user), memberUserId);
     return this.schoolsService.removeMemberAvatar(schoolId, memberUserId);
   }
 
@@ -573,6 +622,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_SCHOOL_SETTINGS', 'School')
+  @RequireAdminPermission('SETTINGS')
   updateSettings(
     @Param('schoolId') schoolId: string,
     @Body()
@@ -622,6 +672,7 @@ export class SchoolsController {
   @Get(':schoolId/sug/campaigns')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN', 'TEACHER')
   @UseGuards(TenantGuard, RolesGuard)
+  @RequireAdminPermission('SETTINGS')
   listSugCampaigns(@Param('schoolId') schoolId: string) {
     return this.schoolsService.listSugCampaigns(schoolId);
   }
@@ -630,6 +681,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('CREATE_SUG_CAMPAIGN', 'SugOnboardingCampaign')
+  @RequireAdminPermission('SETTINGS')
   createSugCampaign(
     @Param('schoolId') schoolId: string,
     @UserId() userId: string,
@@ -659,6 +711,7 @@ export class SchoolsController {
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
   @AuditAction('UPDATE_CONTINUITY_STATUS', 'School')
+  @RequireAdminPermission('SETTINGS')
   updateContinuityStatus(
     @Param('schoolId') schoolId: string,
     @Body()

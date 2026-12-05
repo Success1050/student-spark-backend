@@ -139,7 +139,7 @@ export class SubscriptionCoverageService {
     else if (school?.planEnded)
       headline = `Your school's plan has ended. Ask ${school.name} to renew, or continue with your own plan.`;
     else if (school && !school.coversPersonalFeatures)
-      headline = `Your school's plan doesn't include AI study tools. Ask ${school.name} to upgrade, or get your own plan.`;
+      headline = `Your school's plan doesn't include AI study tools, so you're on your free plan's daily limits. Upgrade your own plan for more, or ask ${school.name} to add them.`;
     else headline = 'You are on the free plan.';
 
     return { effective, launchFree, school, personal, headline };

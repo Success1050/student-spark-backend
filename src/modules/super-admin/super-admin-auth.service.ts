@@ -156,7 +156,7 @@ export class SuperAdminAuthService {
     fullName: string | null;
   }) {
     await this.prisma.loginOtp.updateMany({
-      where: { userId: user.id, isUsed: false },
+      where: { userId: user.id, isUsed: false, purpose: 'LOGIN' },
       data: { isUsed: true },
     });
 
@@ -290,7 +290,7 @@ export class SuperAdminAuthService {
       include: { user: true },
     });
 
-    if (!otpRecord || otpRecord.isUsed || new Date() > otpRecord.expiresAt) {
+    if (!otpRecord || otpRecord.purpose !== 'LOGIN' || otpRecord.isUsed || new Date() > otpRecord.expiresAt) {
       throw new UnauthorizedException(
         'Verification session invalid or expired. Please sign in again.',
       );
@@ -339,7 +339,7 @@ export class SuperAdminAuthService {
       include: { user: true },
     });
 
-    if (!otpRecord) {
+    if (!otpRecord || otpRecord.purpose !== 'LOGIN') {
       throw new BadRequestException(
         'Verification session expired. Please sign in again.',
       );

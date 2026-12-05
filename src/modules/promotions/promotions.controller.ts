@@ -21,9 +21,11 @@ import {
 import { PromotionsService } from './promotions.service.js';
 import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
 import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['promotions', 'api/promotions'])
-@UseGuards(RolesGuard, SchoolModuleGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard, AdminPermissionGuard)
 @RequireSchoolModule('PROMOTIONS_ENGINE')
 export class PromotionsController {
   constructor(
@@ -48,6 +50,7 @@ export class PromotionsController {
 
   @Get('overview')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN', 'TEACHER')
+  @RequireAdminPermission('RESULTS')
   async getOverview(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -65,6 +68,7 @@ export class PromotionsController {
 
   @Get('classes/:classId/preview')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN', 'TEACHER')
+  @RequireAdminPermission('RESULTS')
   async getClassPreview(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -84,6 +88,7 @@ export class PromotionsController {
   @Post('classes/:classId/teacher-confirm')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('PROMOTION_CLASS_CONFIRMED', 'PromotionClassReview')
+  @RequireAdminPermission('RESULTS')
   async confirmClassByTeacher(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -103,6 +108,7 @@ export class PromotionsController {
   @Post('execute-class')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_PROMOTION_EXECUTED', 'PromotionBatch')
+  @RequireAdminPermission('RESULTS')
   async executeClassPromotion(
     @UserId() userId: string,
     @Body() dto: ExecuteClassPromotionDto,
@@ -115,6 +121,7 @@ export class PromotionsController {
   @Post('execute-school-rollover')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SCHOOL_WIDE_ROLLOVER_EXECUTED', 'PromotionBatch')
+  @RequireAdminPermission('RESULTS')
   async executeSchoolRollover(
     @UserId() userId: string,
     @Body() dto: ExecuteSchoolRolloverDto,
@@ -126,6 +133,7 @@ export class PromotionsController {
 
   @Get('batches')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('RESULTS')
   async getBatches(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -137,6 +145,7 @@ export class PromotionsController {
   @Post('batches/:batchId/undo')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('PROMOTION_BATCH_UNDONE', 'PromotionBatch')
+  @RequireAdminPermission('RESULTS')
   async undoBatch(
     @UserId() userId: string,
     @Param('batchId') batchId: string,

@@ -16,9 +16,11 @@ import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { SugService, type SugTier } from './sug.service.js';
 import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
 import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['sug', 'api/sug'])
-@UseGuards(RolesGuard, SchoolModuleGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard, AdminPermissionGuard)
 @RequireSchoolModule('SUG_GOVERNANCE')
 export class SugController {
   constructor(private readonly sugService: SugService) {}
@@ -44,6 +46,7 @@ export class SugController {
   @Post('roles')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_ROLE_UPSERTED', 'SugRoleConfig')
+  @RequireAdminPermission('STUDENTS')
   upsertRole(
     @UserId() userId: string,
     @Body()
@@ -74,6 +77,7 @@ export class SugController {
   @Post('holders')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_HOLDER_APPOINTED', 'SugOfficeHolder')
+  @RequireAdminPermission('STUDENTS')
   appointHolder(
     @UserId() userId: string,
     @Body()
@@ -96,6 +100,7 @@ export class SugController {
   @Delete('holders/:holderId')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_HOLDER_REMOVED', 'SugOfficeHolder')
+  @RequireAdminPermission('STUDENTS')
   removeHolder(
     @UserId() userId: string,
     @Param('holderId') holderId: string,
@@ -106,6 +111,7 @@ export class SugController {
   @Post('endorsements/open')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_SELECTION_CALL_OPENED', 'SugRoleConfig')
+  @RequireAdminPermission('STUDENTS')
   openSelectionCall(
     @UserId() userId: string,
     @Body()
@@ -140,6 +146,7 @@ export class SugController {
   @Post('endorsements/approve')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_ENDORSED_APPROVED', 'SugElection')
+  @RequireAdminPermission('STUDENTS')
   approveEndorsed(
     @UserId() userId: string,
     @Body()
@@ -156,6 +163,7 @@ export class SugController {
   @Post('elections')
   @Roles('STUDENT', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_ELECTION_CREATED', 'SugElection')
+  @RequireAdminPermission('STUDENTS')
   createElection(
     @UserId() userId: string,
     @Body()
@@ -176,6 +184,7 @@ export class SugController {
   @Patch('elections/:electionId/status')
   @Roles('STUDENT', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_ELECTION_STATUS_UPDATED', 'SugElection')
+  @RequireAdminPermission('STUDENTS')
   updateElectionStatus(
     @UserId() userId: string,
     @Param('electionId') electionId: string,
@@ -187,6 +196,7 @@ export class SugController {
   @Post('elections/:electionId/candidates')
   @Roles('STUDENT', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_ELECTION_CANDIDATE_ADDED', 'SugElectionCandidate')
+  @RequireAdminPermission('STUDENTS')
   addCandidate(
     @UserId() userId: string,
     @Param('electionId') electionId: string,
@@ -219,6 +229,7 @@ export class SugController {
   @Post('posts')
   @Roles('STUDENT', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('SUG_POST_CREATED', 'SugPost')
+  @RequireAdminPermission('STUDENTS')
   createPost(
     @UserId() userId: string,
     @Body()
@@ -256,6 +267,7 @@ export class SugController {
 
   @Patch('welfare/:ticketId')
   @Roles('STUDENT', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('STUDENTS')
   updateWelfare(
     @UserId() userId: string,
     @Param('ticketId') ticketId: string,

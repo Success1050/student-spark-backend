@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   UploadedFile,
   UseGuards,
@@ -933,6 +934,19 @@ export class SuperAdminController {
     @Body() dto: Record<string, any>,
   ) {
     return this.settings.updatePlatformSettings(actorId, dto);
+  }
+
+  @Get('settings/support-contact')
+  getSupportContact() {
+    return this.settings.getSupportContact();
+  }
+
+  @Put('settings/support-contact')
+  updateSupportContact(
+    @UserId() actorId: string,
+    @Body() dto: Record<string, unknown>,
+  ) {
+    return this.settings.updateSupportContact(actorId, dto || {});
   }
 
   @Get('settings/operators')

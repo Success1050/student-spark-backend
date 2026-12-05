@@ -270,6 +270,10 @@ model PlatformConfig {
   groupBattleFreeDailyHosts           Int      @default(2)
   groupBattleFreeDailyPlays           Int      @default(0)
   groupBattleFreeMaxPlayers           Int      @default(4)
+  /// Support contact shown in the apps and where support tickets are emailed (editable by super admin).
+  supportEmail                        String?
+  supportPhone                        String?
+  supportWhatsapp                     String?
   updatedAt                           DateTime @updatedAt
   createdAt                           DateTime @default(now())
 
@@ -451,6 +455,8 @@ model School {
   schoolCirculars           SchoolCircular[]
   schoolAds                 SchoolAdCampaign[]
   admissionApplications     AdmissionApplication[]
+
+  supportTickets SupportTicket[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -817,6 +823,11 @@ model User {
   submittedAdmissions           AdmissionApplication[]         @relation("UserAdmissionApplications")
   reviewedAdmissions            AdmissionApplication[]         @relation("AdmissionReviewer")
 
+  /// Set when the user deletes their account (personal data is wiped; the row stays for school records).
+  deletedAt              DateTime?
+  supportTickets         SupportTicket[]        @relation("SupportTicketCreator")
+  supportTicketMessages  SupportTicketMessage[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -837,6 +848,10 @@ model Membership {
   status             MembershipStatus @default(ACTIVE)
   isDefault          Boolean          @default(true)
   mustChangePassword Boolean          @default(false)
+  /// School admins added by another admin can be limited to some areas (see ADMIN_PERMISSIONS).
+  isRestrictedAdmin  Boolean          @default(false)
+  adminPermissions   String[]         @default([])
+  createdById        String?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
@@ -2105,6 +2120,8 @@ model LoginOtp {
   isUsed       Boolean  @default(false)
   /// The school membership the user signed in for (e.g. via that school's login ID).
   membershipId String?
+  /// LOGIN (new-device sign-in code) or PASSWORD_RESET (forgot password).
+  purpose      String   @default("LOGIN")
   createdAt    DateTime @default(now())
 
   @@index([tempTicket])
@@ -3226,4 +3243,60 @@ model GameHintPurchase {
 
   @@index([userId])
   @@map("game_hint_purchases")
+}
+
+enum SupportTicketChannel {
+  /// Goes to StudentSpark (super admin): independents, parents without a school, school admins.
+  PLATFORM
+  /// Goes to the user's school admins: students, teachers, finance staff and parents of a school.
+  SCHOOL
+}
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+model SupportTicket {
+  id          String               @id @default(uuid())
+  /// Short human reference, e.g. SUP-7K2QX.
+  reference   String               @unique
+  channel     SupportTicketChannel
+  status      SupportTicketStatus  @default(OPEN)
+  title       String
+  description String
+  imageUrls   String[]             @default([])
+  createdById String
+  createdBy   User                 @relation("SupportTicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  schoolId    String?
+  school      School?              @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  /// Role of the creator when the ticket was opened.
+  creatorRole String
+  messages    SupportTicketMessage[]
+  resolvedAt  DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@index([channel, status])
+  @@index([schoolId, status])
+  @@index([createdById])
+  @@map("support_tickets")
+}
+
+model SupportTicketMessage {
+  id        String        @id @default(uuid())
+  ticketId  String
+  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  /// True when written by the side handling the ticket (school admin or super admin).
+  isStaffReply Boolean    @default(false)
+  body      String
+  imageUrls String[]      @default([])
+  createdAt DateTime      @default(now())
+
+  @@index([ticketId])
+  @@map("support_ticket_messages")
 }

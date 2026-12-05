@@ -33,9 +33,11 @@ import {
 import { FinanceService } from './finance.service.js';
 import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
 import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['finance', 'api/finance'])
-@UseGuards(RolesGuard, SchoolModuleGuard)
+@UseGuards(RolesGuard, SchoolModuleGuard, AdminPermissionGuard)
 export class FinanceController {
   constructor(
     private readonly financeService: FinanceService,
@@ -132,6 +134,7 @@ export class FinanceController {
 
   @Get('accounts')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'STUDENT', 'PARENT', 'TEACHER', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getPaymentAccounts(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -144,6 +147,7 @@ export class FinanceController {
   @Post('accounts')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACCOUNT_CREATED', 'PaymentAccount')
+  @RequireAdminPermission('FINANCE')
   async createPaymentAccount(
     @UserId() userId: string,
     @Body() dto: CreatePaymentAccountDto,
@@ -155,6 +159,7 @@ export class FinanceController {
 
   @Patch('accounts/:id/default')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async setDefaultAccount(
     @UserId() userId: string,
     @Param('id') accountId: string,
@@ -172,6 +177,7 @@ export class FinanceController {
 
   @Get('resolve-account')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async resolveAccount(
     @Query('accountNumber') accountNumber: string,
     @Query('bankCode') bankCode: string,
@@ -182,6 +188,7 @@ export class FinanceController {
   @Patch('accounts/:id')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACCOUNT_UPDATED', 'PaymentAccount')
+  @RequireAdminPermission('FINANCE')
   async updatePaymentAccount(
     @UserId() userId: string,
     @Param('id') accountId: string,
@@ -201,6 +208,7 @@ export class FinanceController {
   @Delete('accounts/:id')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ACCOUNT_DELETED', 'PaymentAccount')
+  @RequireAdminPermission('FINANCE')
   async deletePaymentAccount(
     @UserId() userId: string,
     @Param('id') accountId: string,
@@ -232,6 +240,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('fee-structures')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'STUDENT', 'TEACHER', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getFeeStructures(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -258,6 +267,7 @@ export class FinanceController {
   @Post('fee-structures')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_CREATED', 'FeeStructure')
+  @RequireAdminPermission('FINANCE')
   async createFeeStructure(
     @UserId() userId: string,
     @Body() dto: CreateFeeStructureDto,
@@ -271,6 +281,7 @@ export class FinanceController {
   @Patch('fee-structures/:id')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_UPDATED', 'FeeStructure')
+  @RequireAdminPermission('FINANCE')
   async updateFeeStructure(
     @UserId() userId: string,
     @Param('id') feeStructureId: string,
@@ -291,6 +302,7 @@ export class FinanceController {
   @Patch('fee-structures/:id/approve')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_APPROVED', 'FeeStructure')
+  @RequireAdminPermission('FINANCE')
   async approveFeeStructure(
     @UserId() userId: string,
     @Param('id') feeStructureId: string,
@@ -311,6 +323,7 @@ export class FinanceController {
   @Patch('fee-structures/:id/reject')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('FEE_STRUCTURE_REJECTED', 'FeeStructure')
+  @RequireAdminPermission('FINANCE')
   async rejectFeeStructure(
     @UserId() userId: string,
     @Param('id') feeStructureId: string,
@@ -330,6 +343,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('students/invoices')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getSchoolStudentInvoices(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -358,6 +372,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('receipts')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getSchoolTransactionReceipts(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -384,6 +399,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('classes/:classId/payment-report')
   @Roles('SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getClassPaymentReport(
     @UserId() userId: string,
     @Param('classId') classId: string,
@@ -409,6 +425,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('student/invoices')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getStudentInvoices(
     @UserId() userId: string,
     @Query('studentId') studentId?: string,
@@ -426,6 +443,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('student/clearance')
   @Roles('STUDENT', 'PARENT', 'SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getStudentClearance(
     @UserId() userId: string,
     @Query('studentId') studentId?: string,
@@ -468,6 +486,7 @@ export class FinanceController {
   @Post('walk-in')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('PAYMENT_RECORDED_WALKIN', 'FinancePayment')
+  @RequireAdminPermission('FINANCE')
   async recordWalkInPayment(
     @UserId() userId: string,
     @Body() dto: RecordWalkInPaymentDto,
@@ -490,6 +509,7 @@ export class FinanceController {
 
   @Get('transfer-evidence/pending')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getPendingTransferEvidences(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,
@@ -501,6 +521,7 @@ export class FinanceController {
   @Post('transfer-evidence/:id/review')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('TRANSFER_PROOF_REVIEWED', 'PaymentEvidence')
+  @RequireAdminPermission('FINANCE')
   async reviewTransferEvidence(
     @UserId() userId: string,
     @Param('id') evidenceId: string,
@@ -525,6 +546,7 @@ export class FinanceController {
   @Post('reconciliation/csv')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('BANK_RECONCILIATION_UPLOADED', 'ReconciliationBatch')
+  @RequireAdminPermission('FINANCE')
   async reconcileBankStatementCsv(
     @UserId() userId: string,
     @Body() dto: ReconciliationCsvDto,
@@ -557,6 +579,7 @@ export class FinanceController {
   @RequireSchoolModule('FEE_COLLECTION')
   @Get('analytics')
   @Roles('SCHOOL_FINANCE', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @RequireAdminPermission('FINANCE')
   async getFinanceAnalytics(
     @UserId() userId: string,
     @Query('schoolId') schoolId?: string,

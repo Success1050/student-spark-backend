@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
+import { AccountService } from './account.service.js';
 import {
   FirstLoginChangePasswordDto,
   GoogleExchangeDto,
@@ -26,7 +27,16 @@ import { AuditAction } from '../../common/decorators/audit-action.decorator.js';
 
 @Controller()
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly accountService: AccountService,
+  ) {}
+
+  /** The signed-in user from a verified token only (never a userId passed in the request). */
+  private ownUserId(req: Request): string {
+    const r = req as any;
+    return r?.authVerified === true ? String(r?.user?.id || r?.user?.sub || '').trim() : '';
+  }
 
   private resolveGoogleCallbackUrl(req: Request): string {
     const explicit = process.env.GOOGLE_CALLBACK_URL?.trim();
@@ -186,28 +196,34 @@ export class AuthController {
     return this.authService.getUserEntitlements(userId);
   }
 
+  /** Step 1: email a 6-digit reset code. Body { identifier } (email or login ID); { email } still works. */
   @Public()
   @Post('auth/forgot-password')
-  forgotPassword(@Body('email') email: string) {
-    return this.authService.requestPasswordReset(email);
+  forgotPassword(@Body() body: { identifier?: string; email?: string }) {
+    return this.accountService.requestPasswordReset(body?.identifier ?? body?.email);
   }
 
+  /** Step 2: { ticket, code, newPassword } sets the new password and signs out every device. */
+  @Public()
+  @Post('auth/reset-password')
+  @AuditAction('PASSWORD_RESET', 'User')
+  resetPassword(@Body() body: { ticket?: string; code?: string; newPassword?: string }) {
+    return this.accountService.resetPassword(body);
+  }
+
+  /** Body { password?, confirm: 'DELETE' }. Anonymises the signed-in account. */
   @Delete('auth/delete-account')
-  deleteAccount(
-    @UserId() userId?: string,
-    @Headers('authorization') authHeader?: string,
-  ) {
-    return this.authService.deleteAccount(userId, authHeader);
+  @AuditAction('ACCOUNT_DELETED', 'User')
+  deleteAccount(@Req() req: Request, @Body() body: { password?: string; confirm?: string }) {
+    return this.accountService.deleteAccount(this.ownUserId(req), body || {});
   }
 
   /**
    * Compatibility route for studentspark_backend/server.js DELETE /delete-account
    */
   @Delete('delete-account')
-  deleteAccountCompat(
-    @UserId() userId?: string,
-    @Headers('authorization') authHeader?: string,
-  ) {
-    return this.authService.deleteAccount(userId, authHeader);
+  @AuditAction('ACCOUNT_DELETED', 'User')
+  deleteAccountCompat(@Req() req: Request, @Body() body: { password?: string; confirm?: string }) {
+    return this.accountService.deleteAccount(this.ownUserId(req), body || {});
   }
 }

@@ -19,9 +19,11 @@ import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { TeacherClassScopeGuard } from '../../common/guards/teacher-class-scope.guard.js';
 import { RequireSchoolModule } from '../../common/decorators/school-module.decorator.js';
 import { SchoolModuleGuard } from '../../common/guards/school-module.guard.js';
+import { RequireAdminPermission } from '../../common/decorators/admin-permission.decorator.js';
+import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 
 @Controller(['attendance', 'api/attendance'])
-@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard)
+@UseGuards(RolesGuard, TeacherClassScopeGuard, SchoolModuleGuard, AdminPermissionGuard)
 @RequireSchoolModule('ATTENDANCE')
 export class AttendanceController {
   constructor(private readonly attendanceService: AttendanceService) {}
@@ -109,6 +111,7 @@ export class AttendanceController {
   @Patch('subjects/:subjectId/threshold')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('ATTENDANCE_THRESHOLD_UPDATED', 'SchoolSubject')
+  @RequireAdminPermission('CLASSES')
   updateThreshold(
     @UserId() userId: string,
     @Param('subjectId') subjectId: string,
@@ -190,6 +193,7 @@ export class AttendanceController {
   @Patch('classes/:classId/threshold')
   @Roles('TEACHER', 'SCHOOL_ADMIN', 'SUPER_ADMIN')
   @AuditAction('CLASS_ATTENDANCE_THRESHOLD_UPDATED', 'SchoolClass')
+  @RequireAdminPermission('CLASSES')
   updateClassThreshold(
     @UserId() userId: string,
     @Param('classId') classId: string,
