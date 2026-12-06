@@ -12,6 +12,8 @@ import * as crypto from 'crypto';
 import { MarketplaceService } from '../marketplace/marketplace.service.js';
 import { ReferralsWalletService } from '../referrals-wallet/referrals-wallet.service.js';
 import { FinanceService } from './finance.service.js';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service.js';
+import { SparkCreditsService } from '../credits/spark-credits.service.js';
 
 @Controller(['api/finance/paystack-webhook', 'finance/paystack-webhook', 'api/webhook/paystack', 'webhooks/paystack'])
 export class FinanceWebhookController {
@@ -21,6 +23,8 @@ export class FinanceWebhookController {
     private readonly financeService: FinanceService,
     private readonly referralsWalletService: ReferralsWalletService,
     private readonly marketplaceService: MarketplaceService,
+    private readonly subscriptionsService: SubscriptionsService,
+    private readonly creditsService: SparkCreditsService,
   ) {}
 
   @Post()
@@ -73,6 +77,32 @@ export class FinanceWebhookController {
             req.body,
           );
         return res.status(HttpStatus.OK).json(result);
+      }
+
+      // Personal plans and Spark Credits: backup for when the app closes (or the network drops)
+      // before it calls verify. Both verify calls re-check the payment with Paystack and credit a
+      // reference only once, so this and the app's own verify can't double-apply.
+      const rawMeta = req.body?.data?.metadata;
+      let meta: Record<string, any> = {};
+      if (rawMeta && typeof rawMeta === 'object') meta = rawMeta;
+      else if (typeof rawMeta === 'string') {
+        try { meta = JSON.parse(rawMeta) || {}; } catch { meta = {}; }
+      }
+      if (eventName === 'charge.success' && meta.purpose === 'personal_plan' && meta.userId && meta.planCode) {
+        const result = await this.subscriptionsService.verifyPaystackPayment({
+          reference: ref,
+          userId: String(meta.userId),
+          planType: String(meta.planCode),
+          billingCycle: meta.billingCycle === 'yearly' ? 'yearly' : 'monthly',
+        });
+        return res.status(HttpStatus.OK).json({ status: 'success', alreadyProcessed: Boolean((result as any)?.alreadyProcessed) });
+      }
+      if (eventName === 'charge.success' && meta.purpose === 'spark_credits' && meta.userId && meta.packId) {
+        const result = await this.creditsService.verifyPurchase(String(meta.userId), {
+          reference: ref,
+          packId: String(meta.packId),
+        });
+        return res.status(HttpStatus.OK).json({ status: 'success', alreadyCredited: Boolean((result as any)?.alreadyCredited) });
       }
 
       if (eventName === 'charge.success' && ref.startsWith('SSP-BOOK-')) {

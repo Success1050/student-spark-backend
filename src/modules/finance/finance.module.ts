@@ -3,6 +3,7 @@ import { MarketplaceModule } from '../marketplace/marketplace.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { ReferralsWalletModule } from '../referrals-wallet/referrals-wallet.module.js';
 import { StorageModule } from '../storage/storage.module.js';
+import { SubscriptionsModule } from '../subscriptions/subscriptions.module.js';
 import { FinanceController } from './finance.controller.js';
 import { FinanceWebhookController } from './finance-webhook.controller.js';
 import { FinanceGateway } from './finance.gateway.js';
@@ -14,6 +15,7 @@ import { FinanceService } from './finance.service.js';
     NotificationsModule,
     ReferralsWalletModule,
     MarketplaceModule,
+    SubscriptionsModule,
   ],
   controllers: [FinanceController, FinanceWebhookController],
   providers: [FinanceService, FinanceGateway],
