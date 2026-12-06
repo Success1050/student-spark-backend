@@ -394,7 +394,7 @@ export class SparkCreditsService {
   /** Sales and usage for the super admin dashboard. */
   async summary(days = 30) {
     const since = new Date(Date.now() - Math.max(1, Math.min(365, days)) * 86_400_000);
-    const [purchases, spends, outstanding, topActions] = await Promise.all([
+    const [purchases, spends, outstanding, topActions, recentPurchases] = await Promise.all([
       this.prisma.creditTransaction.aggregate({
         where: { kind: 'PURCHASE', createdAt: { gte: since } },
         _sum: { amountKobo: true, delta: true },
@@ -409,6 +409,14 @@ export class SparkCreditsService {
         orderBy: { _sum: { delta: 'asc' } },
         take: 8,
       }),
+      this.prisma.creditTransaction.findMany({
+        where: { kind: 'PURCHASE', createdAt: { gte: since } },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        include: {
+          user: { select: { id: true, fullName: true, email: true } },
+        },
+      }),
     ]);
     return {
       success: true,
@@ -422,6 +430,19 @@ export class SparkCreditsService {
         action: a.action,
         label: CREDIT_ACTION_LABELS[a.action as CreditAction] || a.action,
         credits: Math.abs(a._sum.delta || 0),
+      })),
+      recentPurchases: recentPurchases.map((tx) => ({
+        id: tx.id,
+        userId: tx.userId,
+        userName: tx.user?.fullName || 'Learner',
+        userEmail: tx.user?.email || '',
+        credits: tx.delta,
+        amountKobo: tx.amountKobo || 0,
+        amountNaira: Math.round((tx.amountKobo || 0) / 100),
+        packId: tx.packId || null,
+        reference: tx.reference || null,
+        note: tx.note || null,
+        createdAt: tx.createdAt,
       })),
     };
   }
