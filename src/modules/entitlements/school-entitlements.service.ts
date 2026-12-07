@@ -494,7 +494,8 @@ export class SchoolEntitlementsService {
     if (school.tier) {
       return {
         planName: school.tier.name,
-        students: school.maxSeats || school.tier.maxStudentSeats,
+        // The plan's number. school.maxSeats is an old per-school copy (DB default 200) that can go stale.
+        students: school.tier.maxStudentSeats,
         staff: school.tier.maxStaffSeats,
       };
     }
@@ -506,7 +507,7 @@ export class SchoolEntitlementsService {
       select: { name: true, maxStudentSeats: true, maxStaffSeats: true },
     });
     if (!free) return { planName: null, students: null, staff: null };
-    return { planName: free.name, students: school.maxSeats || free.maxStudentSeats, staff: free.maxStaffSeats };
+    return { planName: free.name, students: free.maxStudentSeats, staff: free.maxStaffSeats };
   }
 
   async getSchoolEntitlementSnapshot(

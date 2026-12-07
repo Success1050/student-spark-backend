@@ -1099,10 +1099,13 @@ export class SuperAdminInstitutionsService {
       })
       .slice(0, 10);
 
+    // Seats shown in the dossier = the plan's (or default free plan's) limit, same as the school admin sees.
+    const seatLimits = await this.entitlements.getSeatLimits(schoolId).catch(() => null);
     return {
       success: true,
       school: {
         ...school,
+        maxSeats: seatLimits?.students ?? school.maxSeats,
         masterSecretKey: school.masterSecretKey,
       },
       entitlements,
