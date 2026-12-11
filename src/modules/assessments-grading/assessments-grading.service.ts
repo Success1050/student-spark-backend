@@ -2023,7 +2023,13 @@ export class AssessmentsGradingService {
           termUnits: item.termGpaSummary.totalUnits,
           cumulativeUnits: item.cumulativeSummary.totalUnits,
           totalQualityPoints: item.termGpaSummary.totalQualityPoints,
-          standing: item.cumulativeSummary.standing,
+          // Universities use degree classes; primary/secondary use school words.
+          standing: isTertiary
+            ? item.cumulativeSummary.standing
+            : this.gpaCalculator.resolveSchoolStanding(
+                item.overallAverage,
+                item.gradedCount > 0,
+              ),
           attendancePercent: item.attendancePercent,
           examEligible: item.examEligible,
           teacherRemark: existingRc?.teacherRemark ?? null,
@@ -3099,10 +3105,15 @@ export class AssessmentsGradingService {
       );
     }
 
-    const standing = this.gpaCalculator.resolveStanding(
-      currentPublishedCard?.cgpa ?? user.studentProfile?.cgpa ?? 0,
-      config.gpaScaleMax,
-    );
+    const standing = isTertiary
+      ? this.gpaCalculator.resolveStanding(
+          currentPublishedCard?.cgpa ?? user.studentProfile?.cgpa ?? 0,
+          config.gpaScaleMax,
+        )
+      : this.gpaCalculator.resolveSchoolStanding(
+          currentPublishedCard?.overallAverage ?? 0,
+          Boolean(currentPublishedCard),
+        );
 
     const traitRatings = normalizeStudentTraitRatings(
       currentPublishedCard?.traitRatingsJson,

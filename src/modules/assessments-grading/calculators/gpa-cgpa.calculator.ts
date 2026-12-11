@@ -129,6 +129,21 @@ export class GpaCgpaCalculator {
     return this.calculateTermGpa(allCoursesAcrossTerms, scaleMax);
   }
 
+  /**
+   * Primary / secondary school standing from the overall average (%), using
+   * school words instead of university degree classes. Bands follow the
+   * WAEC-style scale (A1 75+, B 65+, C 50+, D/E 40+, F below 40).
+   */
+  resolveSchoolStanding(averagePercent: number, hasResults = true): string {
+    if (!hasResults) return 'No Result';
+    const avg = Number(averagePercent) || 0;
+    if (avg >= 75) return 'Excellent';
+    if (avg >= 65) return 'Very Good';
+    if (avg >= 50) return 'Good';
+    if (avg >= 40) return 'Fair';
+    return 'Needs Improvement';
+  }
+
   resolveStanding(gpa: number, scaleMax = 5.0): string {
     if (scaleMax <= 4.0) {
       if (gpa >= 3.5) return 'Distinction (First Class)';
