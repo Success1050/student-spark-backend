@@ -1302,6 +1302,7 @@ export class AttendanceService {
   async getStudentAttendanceOverview(
     actorId: string,
     requestedStudentId?: string,
+    termId?: string,
   ) {
     let studentId = actorId;
     let isParentView = false;
@@ -1400,7 +1401,64 @@ export class AttendanceService {
         subjects: [],
         dailyLogs: [],
         recentRecords: [],
+        term: null,
+        terms: [],
       };
+    }
+
+    // Term history: list the school's terms (newest first) for a picker and,
+    // when a termId is given, limit attendance to that term's dates.
+    const academicSessions = await this.prisma.academicSession.findMany({
+      where: { schoolId: school.id },
+      include: { terms: { orderBy: { createdAt: 'desc' } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const terms = academicSessions.flatMap((s) =>
+      s.terms.map((t) => ({
+        id: t.id,
+        name: t.name,
+        sessionName: s.name,
+        isCurrent: t.isCurrent,
+        startDate: t.startDate?.toISOString() ?? null,
+        endDate: t.endDate?.toISOString() ?? null,
+      })),
+    );
+    const selectedTerm = termId ? terms.find((t) => t.id === termId) : null;
+    if (termId && !selectedTerm) {
+      throw new BadRequestException('That term was not found for this school.');
+    }
+    let sessionDateRange: { gte: Date; lte: Date } | null = null;
+    if (selectedTerm?.startDate && selectedTerm?.endDate) {
+      const end = new Date(selectedTerm.endDate);
+      end.setUTCHours(23, 59, 59, 999);
+      sessionDateRange = { gte: new Date(selectedTerm.startDate), lte: end };
+    }
+
+    // The class the student was in for the selected term (differs from the
+    // current class after a promotion). Falls back to the current class.
+    let termClass: typeof schoolClass = schoolClass;
+    if (selectedTerm) {
+      const pastRecord =
+        (await this.prisma.terminalReportCard.findFirst({
+          where: { termId: selectedTerm.id, studentId },
+          select: { classId: true },
+        })) ||
+        (await this.prisma.studentSubjectGrade.findFirst({
+          where: { termId: selectedTerm.id, studentId },
+          select: { classId: true },
+        }));
+      if (pastRecord?.classId && pastRecord.classId !== schoolClass.id) {
+        const pastClass = await this.prisma.schoolClass.findFirst({
+          where: { id: pastRecord.classId, schoolId: school.id },
+          select: {
+            id: true,
+            name: true,
+            levelCode: true,
+            minAttendancePercent: true,
+          },
+        });
+        if (pastClass) termClass = pastClass;
+      }
     }
 
     const isTertiary = this.isTertiaryInstitution(school.institutionType);
@@ -1465,8 +1523,9 @@ export class AttendanceService {
       const classSessions = await this.prisma.attendanceSession.findMany({
         where: {
           schoolId: school.id,
-          classId: schoolClass.id,
+          classId: termClass.id,
           subjectId: null,
+          ...(sessionDateRange ? { sessionDate: sessionDateRange } : {}),
         },
         include: {
           records: {
@@ -1509,8 +1568,8 @@ export class AttendanceService {
           dateStr: this.toLocalDateStr(dateObj),
           sessionDate: dateObj.toISOString(),
           weekday: dateObj.toLocaleDateString('en-US', { weekday: 'short' }),
-          courseCode: schoolClass.levelCode || schoolClass.name,
-          scopeLabel: `${schoolClass.name} Daily Register`,
+          courseCode: termClass.levelCode || termClass.name,
+          scopeLabel: `${termClass.name} Daily Register`,
           status,
           checkedInAt: myRecord?.checkedInAt
             ? myRecord.checkedInAt.toISOString()
@@ -1520,7 +1579,7 @@ export class AttendanceService {
 
       const attendedCount = presentCount + lateCount + excusedCount;
       const minAttendancePercent =
-        schoolClass.minAttendancePercent ??
+        termClass.minAttendancePercent ??
         school.defaultMinAttendancePercent ??
         75;
       const attendancePercent =
@@ -1540,8 +1599,8 @@ export class AttendanceService {
       }
 
       classAttendance = {
-        classId: schoolClass.id,
-        className: schoolClass.name,
+        classId: termClass.id,
+        className: termClass.name,
         minAttendancePercent,
         totalSessions,
         presentCount,
@@ -1556,9 +1615,9 @@ export class AttendanceService {
 
       subjectBreakdowns = [
         {
-          subjectId: schoolClass.id,
-          name: `${schoolClass.name} Daily Class Attendance`,
-          courseCode: schoolClass.levelCode || schoolClass.name,
+          subjectId: termClass.id,
+          name: `${termClass.name} Daily Class Attendance`,
+          courseCode: termClass.levelCode || termClass.name,
           creditUnits: 0,
           minAttendancePercent,
           totalSessions,
@@ -1580,10 +1639,13 @@ export class AttendanceService {
       const subjects = await this.prisma.schoolSubject.findMany({
         where: {
           schoolId: school.id,
-          classId: schoolClass.id,
+          classId: termClass.id,
         },
         include: {
           attendanceSessions: {
+            ...(sessionDateRange
+              ? { where: { sessionDate: sessionDateRange } }
+              : {}),
             include: {
               records: {
                 where: { studentId },
@@ -1731,9 +1793,12 @@ export class AttendanceService {
               session: {
                 schoolId: school.id,
                 subjectId: null,
+                ...(sessionDateRange ? { sessionDate: sessionDateRange } : {}),
               },
             }
-          : {}),
+          : sessionDateRange
+            ? { session: { sessionDate: sessionDateRange } }
+            : {}),
       },
       include: {
         session: {
@@ -1830,8 +1895,8 @@ export class AttendanceService {
       institutionType: school.institutionType,
       isTertiary,
       attendanceMode: isTertiary ? ('SUBJECT' as const) : ('CLASS' as const),
-      className: schoolClass.name,
-      levelCode: schoolClass.levelCode,
+      className: termClass.name,
+      levelCode: termClass.levelCode,
       overallAttendancePercent,
       overallExamEligible,
       eligibleCoursesCount,
@@ -1841,6 +1906,14 @@ export class AttendanceService {
       subjects: subjectBreakdowns,
       dailyLogs,
       recentRecords,
+      term: selectedTerm
+        ? {
+            id: selectedTerm.id,
+            name: selectedTerm.name,
+            sessionName: selectedTerm.sessionName,
+          }
+        : null,
+      terms,
     };
   }
 

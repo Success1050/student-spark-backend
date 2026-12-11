@@ -687,12 +687,48 @@ export class TeacherService {
       terms[0] ||
       null;
 
+    // The class the student was in for the selected term. After a promotion
+    // this differs from the current class, so past terms must use it.
+    let termClassId: string | null = profile.classId;
+    if (selectedTerm) {
+      const pastRecord =
+        (await this.prisma.terminalReportCard.findFirst({
+          where: { termId: selectedTerm.id, studentId: profile.userId },
+          select: { classId: true },
+        })) ||
+        (await this.prisma.studentSubjectGrade.findFirst({
+          where: { termId: selectedTerm.id, studentId: profile.userId },
+          select: { classId: true },
+        }));
+      if (pastRecord?.classId) termClassId = pastRecord.classId;
+    }
+    const termClass =
+      termClassId && termClassId !== profile.classId
+        ? await this.prisma.schoolClass.findFirst({
+            where: { id: termClassId, schoolId: profile.schoolId },
+            select: {
+              id: true,
+              name: true,
+              levelCode: true,
+              subjects: {
+                include: {
+                  teacher: { select: { id: true, fullName: true, avatarUrl: true } },
+                },
+                orderBy: { name: 'asc' },
+              },
+            },
+          })
+        : null;
+    if (termClassId !== profile.classId && !termClass) {
+      termClassId = profile.classId;
+    }
+
     let reportCardData: any = null;
-    if (profile.classId && selectedTerm) {
+    if (termClassId && selectedTerm) {
       try {
         reportCardData = await this.gradingService.getStudentReportCardForClass(
           requesterUserId,
-          profile.classId,
+          termClassId,
           profile.userId,
           selectedTerm.id,
         );
@@ -714,7 +750,7 @@ export class TeacherService {
 
     const sessionFilter: any = {
       schoolId: profile.schoolId,
-      ...(profile.classId ? { classId: profile.classId } : {}),
+      ...(termClassId ? { classId: termClassId } : {}),
     };
     if (selectedTerm?.startDate && selectedTerm?.endDate) {
       sessionFilter.sessionDate = {
@@ -723,7 +759,7 @@ export class TeacherService {
       };
     }
 
-    const attendanceSessions = profile.classId
+    const attendanceSessions = termClassId
       ? await this.prisma.attendanceSession.findMany({
           where: sessionFilter,
           include: {
@@ -791,7 +827,8 @@ export class TeacherService {
         ? Math.round((attendedSessions / totalSessions) * 100)
         : 100;
 
-    const classSubjects = profile.schoolClass?.subjects || [];
+    const classSubjects =
+      termClass?.subjects || profile.schoolClass?.subjects || [];
     const gradedMap = new Map<string, any>(
       (reportCardData?.subjectGrades || []).map((sg: any) => [sg.subjectId, sg]),
     );
@@ -825,12 +862,12 @@ export class TeacherService {
     });
 
     const reportCardRaw =
-      profile.classId && selectedTerm
+      termClassId && selectedTerm
         ? await this.prisma.terminalReportCard.findUnique({
             where: {
               termId_classId_studentId: {
                 termId: selectedTerm.id,
-                classId: profile.classId,
+                classId: termClassId,
                 studentId: profile.userId,
               },
             },
@@ -1007,6 +1044,10 @@ export class TeacherService {
         loginId: profile.user.loginId,
         classId: profile.classId,
         className: profile.schoolClass?.name || 'Unassigned',
+        // Class the student was in for the selected term (differs after promotion).
+        termClassId: termClassId,
+        termClassName:
+          termClass?.name || profile.schoolClass?.name || 'Unassigned',
         levelCode: profile.schoolClass?.levelCode || profile.level || null,
         departmentId: profile.departmentId,
         departmentName: profile.department?.name || 'General',
@@ -1107,12 +1148,80 @@ export class TeacherService {
    * 7. GET /teacher/notes
    * List notes distributed by this teacher
    */
-  async getTeacherNotes(userId: string, subjectId?: string) {
+  /**
+   * Turns a termId / sessionId into a createdAt date range for lesson notes (notes have no termId).
+   * Session = earliest term start to latest term end. Throws if the term/session is not in this
+   * school. If the dates are not set, no range is returned (filter is skipped, not "nothing found").
+   */
+  async resolveNoteDateRange(
+    schoolId: string | null | undefined,
+    termId?: string,
+    sessionId?: string,
+  ): Promise<{ range: { gte: Date; lt: Date } | null; termFilterApplied: boolean; termFilterRequested: boolean }> {
+    const tId = String(termId || '').trim();
+    const sId = String(sessionId || '').trim();
+    if (!tId && !sId) return { range: null, termFilterApplied: false, termFilterRequested: false };
+    if (!schoolId) throw new ForbiddenException('No school found for this account.');
+
+    let starts: (Date | null)[] = [];
+    let ends: (Date | null)[] = [];
+    if (tId) {
+      const term = await this.prisma.academicTerm.findFirst({
+        where: { id: tId, session: { schoolId } },
+        select: { startDate: true, endDate: true },
+      });
+      if (!term) throw new NotFoundException('Term not found in this school.');
+      starts = [term.startDate];
+      ends = [term.endDate];
+    } else {
+      const session = await this.prisma.academicSession.findFirst({
+        where: { id: sId, schoolId },
+        select: { terms: { select: { startDate: true, endDate: true } } },
+      });
+      if (!session) throw new NotFoundException('Session not found in this school.');
+      starts = session.terms.map((t) => t.startDate);
+      ends = session.terms.map((t) => t.endDate);
+    }
+    const startTimes = starts.filter((d): d is Date => !!d).map((d) => d.getTime());
+    const endTimes = ends.filter((d): d is Date => !!d).map((d) => d.getTime());
+    if (!startTimes.length || !endTimes.length) {
+      return { range: null, termFilterApplied: false, termFilterRequested: true };
+    }
+    const gte = new Date(Math.min(...startTimes));
+    // Include the whole last day of the term.
+    const lt = new Date(Math.max(...endTimes) + 24 * 60 * 60 * 1000);
+    if (lt <= gte) return { range: null, termFilterApplied: false, termFilterRequested: true };
+    return { range: { gte, lt }, termFilterApplied: true, termFilterRequested: true };
+  }
+
+  private async findUserSchoolId(userId: string): Promise<string | null> {
+    const profile = await this.prisma.teacherProfile.findFirst({ where: { userId }, select: { schoolId: true } });
+    if (profile?.schoolId) return profile.schoolId;
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { schoolId: true } });
+    return user?.schoolId ?? null;
+  }
+
+  async getTeacherNotesWithMeta(
+    userId: string,
+    filters: { subjectId?: string; termId?: string; sessionId?: string },
+  ) {
+    const schoolId = filters.termId || filters.sessionId ? await this.findUserSchoolId(userId) : null;
+    const { range, termFilterApplied, termFilterRequested } = await this.resolveNoteDateRange(
+      schoolId,
+      filters.termId,
+      filters.sessionId,
+    );
+    const notes = await this.getTeacherNotes(userId, filters.subjectId, range);
+    return { notes, termFilterApplied, termFilterIgnored: termFilterRequested && !termFilterApplied };
+  }
+
+  async getTeacherNotes(userId: string, subjectId?: string, createdAtRange?: { gte: Date; lt: Date } | null) {
     const notes = await this.prisma.note.findMany({
       where: {
         userId,
         isClassNote: true,
         ...(subjectId ? { subjectId } : {}),
+        ...(createdAtRange ? { createdAt: createdAtRange } : {}),
       },
       include: {
         subject: {
@@ -1146,6 +1255,126 @@ export class TeacherService {
       subjectName: n.subject?.name || 'Course',
       createdAt: n.createdAt.toISOString(),
     }));
+  }
+
+  /**
+   * School admin: read-only list of every lesson note in the school (newest first).
+   * Strictly scoped to note.schoolId = schoolId.
+   */
+  async listSchoolLessonNotes(
+    schoolId: string,
+    filters: {
+      classId?: string;
+      subjectId?: string;
+      teacherId?: string;
+      termId?: string;
+      sessionId?: string;
+      search?: string;
+      take?: number;
+      skip?: number;
+    },
+  ) {
+    const { range, termFilterApplied, termFilterRequested } = await this.resolveNoteDateRange(
+      schoolId,
+      filters.termId,
+      filters.sessionId,
+    );
+    const take = Math.min(Math.max(Number(filters.take) || 20, 1), 100);
+    const skip = Math.max(Number(filters.skip) || 0, 0);
+    const search = String(filters.search || '').trim();
+    const where = {
+      schoolId,
+      isClassNote: true,
+      ...(filters.classId ? { classId: filters.classId } : {}),
+      ...(filters.subjectId ? { subjectId: filters.subjectId } : {}),
+      ...(filters.teacherId ? { userId: filters.teacherId } : {}),
+      ...(search ? { title: { contains: search, mode: 'insensitive' as const } } : {}),
+      ...(range ? { createdAt: range } : {}),
+    };
+    const [total, rows] = await Promise.all([
+      this.prisma.note.count({ where }),
+      this.prisma.note.findMany({
+        where,
+        select: {
+          id: true,
+          title: true,
+          courseCode: true,
+          fileUrl: true,
+          processingStatus: true,
+          createdAt: true,
+          classId: true,
+          subjectId: true,
+          userId: true,
+          schoolClass: { select: { name: true } },
+          subject: { select: { name: true } },
+          user: { select: { fullName: true, email: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+        skip,
+      }),
+    ]);
+    return {
+      items: rows.map((n) => ({
+        id: n.id,
+        title: n.title,
+        courseCode: n.courseCode,
+        hasFile: Boolean(n.fileUrl),
+        classId: n.classId,
+        className: n.schoolClass?.name || 'Class',
+        subjectId: n.subjectId,
+        subjectName: n.subject?.name || 'Subject',
+        teacherId: n.userId,
+        teacherName: n.user?.fullName || n.user?.email || 'Teacher',
+        status: n.processingStatus === 'READY' ? 'PUBLISHED' : n.processingStatus,
+        createdAt: n.createdAt.toISOString(),
+      })),
+      total,
+      take,
+      skip,
+      termFilterApplied,
+      termFilterIgnored: termFilterRequested && !termFilterApplied,
+    };
+  }
+
+  /** School admin: one lesson note's full content (only if it belongs to this school). */
+  async getSchoolLessonNote(schoolId: string, noteId: string) {
+    const n = await this.prisma.note.findFirst({
+      where: { id: noteId, schoolId, isClassNote: true },
+      select: {
+        id: true,
+        title: true,
+        summary: true,
+        courseCode: true,
+        listsOfTopic: true,
+        fileUrl: true,
+        processingStatus: true,
+        createdAt: true,
+        classId: true,
+        subjectId: true,
+        userId: true,
+        schoolClass: { select: { name: true } },
+        subject: { select: { name: true } },
+        user: { select: { fullName: true, email: true } },
+      },
+    });
+    if (!n) throw new NotFoundException('Lesson note not found in this school.');
+    return {
+      id: n.id,
+      title: n.title,
+      summary: n.summary,
+      courseCode: n.courseCode,
+      listsOfTopic: n.listsOfTopic,
+      fileUrl: n.fileUrl,
+      classId: n.classId,
+      className: n.schoolClass?.name || 'Class',
+      subjectId: n.subjectId,
+      subjectName: n.subject?.name || 'Subject',
+      teacherId: n.userId,
+      teacherName: n.user?.fullName || n.user?.email || 'Teacher',
+      status: n.processingStatus === 'READY' ? 'PUBLISHED' : n.processingStatus,
+      createdAt: n.createdAt.toISOString(),
+    };
   }
 
   /**

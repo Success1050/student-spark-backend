@@ -645,9 +645,9 @@ export class AssessmentsGradingService {
       if (!matched) {
         throw new BadRequestException('Selected academic term does not belong to this school.');
       }
-      return { term: matched, terms, sessions };
+      return { term: matched, terms, sessions, activeTerm };
     }
-    return { term: activeTerm, terms, sessions };
+    return { term: activeTerm, terms, sessions, activeTerm };
   }
 
   private async verifySubjectAccess(userId: string | undefined, subjectId: string) {
@@ -849,6 +849,69 @@ export class AssessmentsGradingService {
     return Array.from(studentMap.values()).sort((a, b) =>
       a.fullName.localeCompare(b.fullName),
     );
+  }
+
+  /**
+   * Students to show for a class in a given term.
+   * - Active term: the class's current enrolment.
+   * - Past term: the students who actually have results saved for that class
+   *   and term (the cohort that was in the class then), so history survives
+   *   promotions. Falls back to current enrolment when nothing was recorded.
+   */
+  private async getStudentsForClassTerm(
+    schoolId: string,
+    classId: string,
+    termId: string,
+    activeTermId: string,
+  ) {
+    if (termId === activeTermId) {
+      return this.getEnrolledStudentsForClass(schoolId, classId);
+    }
+
+    const [gradeRows, cardRows] = await Promise.all([
+      this.prisma.studentSubjectGrade.findMany({
+        where: { schoolId, classId, termId },
+        select: { studentId: true },
+        distinct: ['studentId'],
+      }),
+      this.prisma.terminalReportCard.findMany({
+        where: { schoolId, classId, termId },
+        select: { studentId: true },
+      }),
+    ]);
+    const ids = Array.from(
+      new Set([...gradeRows, ...cardRows].map((r) => r.studentId)),
+    );
+    if (ids.length === 0) {
+      return this.getEnrolledStudentsForClass(schoolId, classId);
+    }
+
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        avatarUrl: true,
+        studentCode: true,
+        loginId: true,
+        studentProfile: { select: { matricOrAdmissionNo: true } },
+      },
+    });
+
+    return users
+      .map((u) => ({
+        studentId: u.id,
+        fullName: u.fullName ?? 'Student',
+        email: u.email ?? '',
+        avatarUrl: u.avatarUrl ?? null,
+        matricOrAdmissionNo:
+          u.studentProfile?.matricOrAdmissionNo ||
+          u.loginId ||
+          u.studentCode ||
+          'N/A',
+      }))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
   }
 
   private parseFlexibleDateInput(input?: string | null): Date | null {
@@ -1429,7 +1492,7 @@ export class AssessmentsGradingService {
    */
   async getSubjectGradebook(userId: string, subjectId: string, termId?: string) {
     const subject = await this.verifySubjectAccess(userId, subjectId);
-    const { term, terms, sessions: schoolSessions } =
+    const { term, terms, sessions: schoolSessions, activeTerm } =
       await this.resolveTermForSchool(subject.schoolId, termId);
     const isAdmin = await this.isUserSchoolAdmin(userId, subject.schoolId);
     const canEdit =
@@ -1441,7 +1504,12 @@ export class AssessmentsGradingService {
     );
 
     const [enrolledStudents, existingGrades, sessions, availableCbts] = await Promise.all([
-      this.getEnrolledStudentsForClass(subject.schoolId, subject.classId),
+      this.getStudentsForClassTerm(
+        subject.schoolId,
+        subject.classId,
+        term.id,
+        activeTerm.id,
+      ),
       this.prisma.studentSubjectGrade.findMany({
         where: { termId: term.id, subjectId: subject.id },
       }),
@@ -1727,7 +1795,10 @@ export class AssessmentsGradingService {
     userId?: string,
   ) {
     const schoolClass = await this.verifyClassAccess(userId, classId);
-    const { term, terms, sessions } = await this.resolveTermForSchool(schoolClass.schoolId, termId);
+    const { term, terms, sessions, activeTerm } = await this.resolveTermForSchool(
+      schoolClass.schoolId,
+      termId,
+    );
     const isAdmin = await this.isUserSchoolAdmin(userId, schoolClass.schoolId);
     const canEdit =
       isAdmin || (!term.isClosed && (term.isEnabled || term.isCurrent));
@@ -1738,9 +1809,11 @@ export class AssessmentsGradingService {
     );
     const isTertiary = this.isTertiaryInstitution(schoolClass.school.institutionType);
 
-    const enrolledStudents = await this.getEnrolledStudentsForClass(
+    const enrolledStudents = await this.getStudentsForClassTerm(
       schoolClass.schoolId,
       schoolClass.id,
+      term.id,
+      activeTerm.id,
     );
     const studentIds = enrolledStudents.map((s) => s.studentId);
 
@@ -2860,7 +2933,7 @@ export class AssessmentsGradingService {
     let studentUserId = actorId;
     const caller = await this.prisma.user.findUnique({
       where: { id: actorId },
-      select: { id: true, role: true },
+      select: { id: true, role: true, schoolId: true },
     });
 
     if (caller?.role === 'PARENT' || requestedStudentId) {
@@ -2879,6 +2952,18 @@ export class AssessmentsGradingService {
           caller?.role === 'TEACHER' ||
           caller?.role === 'SUPER_ADMIN')
       ) {
+        // Staff may only open students of their own school.
+        if (caller.role !== 'SUPER_ADMIN') {
+          const target = await this.prisma.user.findUnique({
+            where: { id: requestedStudentId },
+            select: { schoolId: true },
+          });
+          if (!target?.schoolId || target.schoolId !== caller.schoolId) {
+            throw new ForbiddenException(
+              'You can only view results of students in your school.',
+            );
+          }
+        }
         studentUserId = requestedStudentId;
       }
     }

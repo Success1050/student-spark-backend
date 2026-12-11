@@ -118,7 +118,17 @@ export class TeacherController {
   getTeacherNotes(
     @UserId() userId: string,
     @Query('subjectId') subjectId?: string,
+    @Query('termId') termId?: string,
+    @Query('sessionId') sessionId?: string,
+    @Query('withMeta') withMeta?: string,
   ) {
+    // Notes have no termId: term/session filters by the note's createdAt date. Without withMeta the
+    // response stays a plain array (older apps); withMeta=1 returns { notes, termFilterApplied, termFilterIgnored }.
+    if (termId || sessionId || withMeta === '1' || withMeta === 'true') {
+      return this.teacherService
+        .getTeacherNotesWithMeta(userId, { subjectId, termId, sessionId })
+        .then((r) => (withMeta === '1' || withMeta === 'true' ? r : r.notes));
+    }
     return this.teacherService.getTeacherNotes(userId, subjectId);
   }
 

@@ -355,11 +355,15 @@ export class FinanceController {
     @Query('search') search?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('termId') termId?: string,
+    @Query('sessionId') sessionId?: string,
   ) {
     const ctx = await this.resolveSchoolId(userId, schoolId);
     return this.financeService.getSchoolStudentInvoices(ctx.schoolId, {
       status,
       feeStructureId,
+      termId,
+      sessionId,
       classId,
       paidDateFrom,
       paidDateTo,
@@ -383,11 +387,15 @@ export class FinanceController {
     @Query('search') search?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('termId') termId?: string,
+    @Query('sessionId') sessionId?: string,
   ) {
     const ctx = await this.resolveSchoolId(userId, schoolId);
     return this.financeService.getSchoolTransactionReceipts(ctx.schoolId, {
       channel,
       classId,
+      termId,
+      sessionId,
       paidDateFrom,
       paidDateTo,
       search,
@@ -408,6 +416,8 @@ export class FinanceController {
     @Query('paidDateFrom') paidDateFrom?: string,
     @Query('paidDateTo') paidDateTo?: string,
     @Query('search') search?: string,
+    @Query('termId') termId?: string,
+    @Query('sessionId') sessionId?: string,
   ) {
     const ctx = await this.resolveSchoolId(userId, schoolId);
     return this.financeService.getClassPaymentReport(ctx.schoolId, classId, {
@@ -415,6 +425,8 @@ export class FinanceController {
       paidDateFrom,
       paidDateTo,
       search,
+      termId,
+      sessionId,
     });
   }
 

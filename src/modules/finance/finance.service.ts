@@ -2984,11 +2984,62 @@ export class FinanceService {
     ];
   }
 
+  /**
+   * Builds a StudentInvoice where-condition for an optional term / session filter.
+   * - termId    → invoices whose fee structure is tied to that term.
+   * - sessionId → invoices whose fee structure's term is in that session, OR fee
+   *               structures without a term whose free-text sessionName matches.
+   * Both must belong to the given school, otherwise a 400 is thrown.
+   * Returns null when no filter is requested.
+   */
+  private async buildInvoiceTermSessionFilter(
+    schoolId: string,
+    termId?: string,
+    sessionId?: string,
+  ): Promise<any[] | null> {
+    const tId = termId?.trim();
+    const sId = sessionId?.trim();
+    if (!tId && !sId) return null;
+
+    const conditions: any[] = [];
+
+    if (tId) {
+      const term = await this.prisma.academicTerm.findFirst({
+        where: { id: tId, session: { schoolId } },
+        select: { id: true },
+      });
+      if (!term) {
+        throw new BadRequestException('The selected term was not found in this school.');
+      }
+      conditions.push({ feeStructure: { termId: tId } });
+    }
+
+    if (sId) {
+      const session = await this.prisma.academicSession.findFirst({
+        where: { id: sId, schoolId },
+        select: { id: true, name: true },
+      });
+      if (!session) {
+        throw new BadRequestException('The selected session was not found in this school.');
+      }
+      conditions.push({
+        OR: [
+          { feeStructure: { term: { sessionId: sId } } },
+          { feeStructure: { termId: null, sessionName: session.name } },
+        ],
+      });
+    }
+
+    return conditions;
+  }
+
   async getSchoolStudentInvoices(
     schoolId: string,
     query?: {
       status?: string;
       feeStructureId?: string;
+      termId?: string;
+      sessionId?: string;
       classId?: string;
       paidDateFrom?: string;
       paidDateTo?: string;
@@ -3029,6 +3080,15 @@ export class FinanceService {
 
     if (query?.feeStructureId) {
       andConditions.push({ feeStructureId: query.feeStructureId });
+    }
+
+    const termSessionFilter = await this.buildInvoiceTermSessionFilter(
+      schoolId,
+      query?.termId,
+      query?.sessionId,
+    );
+    if (termSessionFilter) {
+      andConditions.push(...termSessionFilter);
     }
 
     if (query?.classId?.trim()) {
@@ -3141,6 +3201,8 @@ export class FinanceService {
     query?: {
       channel?: string;
       classId?: string;
+      termId?: string;
+      sessionId?: string;
       paidDateFrom?: string;
       paidDateTo?: string;
       search?: string;
@@ -3154,6 +3216,14 @@ export class FinanceService {
     const andConditions: any[] = [];
     if (query?.channel && query.channel !== 'ALL') {
       andConditions.push({ payment: { channel: query.channel } });
+    }
+    const termSessionFilter = await this.buildInvoiceTermSessionFilter(
+      schoolId,
+      query?.termId,
+      query?.sessionId,
+    );
+    if (termSessionFilter) {
+      andConditions.push({ invoice: { AND: termSessionFilter } });
     }
     if (query?.classId?.trim()) {
       const cid = query.classId.trim();
@@ -3261,6 +3331,8 @@ export class FinanceService {
       paidDateFrom?: string;
       paidDateTo?: string;
       search?: string;
+      termId?: string;
+      sessionId?: string;
     },
   ) {
     const schoolClass = await this.prisma.schoolClass.findFirst({
@@ -3282,6 +3354,12 @@ export class FinanceService {
     if (!schoolClass) {
       throw new NotFoundException('Class / Level not found in this institution.');
     }
+
+    const termSessionFilter = await this.buildInvoiceTermSessionFilter(
+      schoolId,
+      params?.termId,
+      params?.sessionId,
+    );
 
     const rawStatus = String(params?.paymentStatus || 'PAID').trim().toUpperCase();
     const paymentStatus: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID' =
@@ -3340,6 +3418,10 @@ export class FinanceService {
           },
         },
       });
+    }
+
+    if (termSessionFilter) {
+      andConditions.push(...termSessionFilter);
     }
 
     const studentSearchOr = this.buildStudentSearchOr(params?.search);
@@ -3452,6 +3534,8 @@ export class FinanceService {
         paidDateFrom: params?.paidDateFrom || null,
         paidDateTo: params?.paidDateTo || null,
         search: params?.search?.trim() || null,
+        termId: params?.termId?.trim() || null,
+        sessionId: params?.sessionId?.trim() || null,
       },
       generatedAt: new Date().toISOString(),
       summary: {

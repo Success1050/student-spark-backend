@@ -271,7 +271,12 @@ export class AttendanceController {
   getStudentOverview(
     @UserId() userId: string,
     @Query('studentId') studentId?: string,
+    @Query('termId') termId?: string,
   ) {
-    return this.attendanceService.getStudentAttendanceOverview(userId, studentId);
+    return this.attendanceService.getStudentAttendanceOverview(
+      userId,
+      studentId,
+      termId || undefined,
+    );
   }
 }
