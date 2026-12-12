@@ -3,6 +3,7 @@ import { BroadcastPriority, BroadcastTargetScope, Prisma, UserRole } from '@pris
 import { PrismaService } from '../../../database/prisma.service.js';
 import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import { ANNOUNCEMENT_LINKS, cleanAnnouncementLink } from '../announcement-links.js';
 
 /** Roles a school audience can be narrowed to. */
 const SCHOOL_ROLES = ['STUDENT', 'TEACHER', 'SCHOOL_ADMIN', 'SCHOOL_FINANCE', 'PARENT'] as const;
@@ -33,6 +34,8 @@ export interface WelcomeMessageSettings {
   body: string;
   audience: 'INDEPENDENT' | 'ALL';
   channels: string[];
+  /** Key from ANNOUNCEMENT_LINKS: the screen opened when the message is tapped. */
+  openTarget: string;
 }
 
 const DEFAULT_WELCOME: WelcomeMessageSettings = {
@@ -41,6 +44,7 @@ const DEFAULT_WELCOME: WelcomeMessageSettings = {
   body: 'Your AI study companion is ready. Upload your first note, try a quiz game, and share your referral link to start earning.',
   audience: 'INDEPENDENT',
   channels: ['IN_APP', 'PUSH'],
+  openTarget: 'NOTIFICATIONS',
 };
 
 const BATCH = 50;
@@ -162,6 +166,7 @@ export class SuperAdminAnnouncementsService {
       body: string;
       priority?: BroadcastPriority;
       channels?: string[];
+      openTarget?: string;
     },
   ) {
     const subject = String(dto.subject || '').trim();
@@ -191,12 +196,17 @@ export class SuperAdminAnnouncementsService {
         newWithinDays: days,
         recipientCount: recipients.size,
         deliveredChannels: channels,
+        openTarget: cleanAnnouncementLink(
+          dto.openTarget,
+          ADMIN_SCOPES.includes(dto.targetScope) ? 'ADMIN_PORTAL' : 'NOTIFICATIONS',
+        ),
       },
     });
 
     const prefix =
       broadcast.priority === 'URGENT' ? '🚨 ' : broadcast.priority === 'IMPORTANT' ? '📢 ' : '';
     const adminOnly = ADMIN_SCOPES.includes(dto.targetScope);
+    const deepLink = ANNOUNCEMENT_LINKS[broadcast.openTarget || 'NOTIFICATIONS'];
 
     // Send in the background, in small batches, so large audiences don't overload the server.
     void (async () => {
@@ -210,7 +220,7 @@ export class SuperAdminAnnouncementsService {
               title: `${prefix}${subject}`,
               body,
               category: adminOnly ? 'SCHOOL' : 'SYSTEM',
-              deepLink: adminOnly ? '/(main)/adminPortalTab' : null,
+              deepLink,
               channels: {
                 inApp: channels.includes('IN_APP'),
                 push: channels.includes('PUSH'),
@@ -254,6 +264,7 @@ export class SuperAdminAnnouncementsService {
           welcomeMessageBody: true,
           welcomeMessageAudience: true,
           welcomeMessageChannels: true,
+          welcomeMessageOpenTarget: true,
         },
       })
       .catch(() => null);
@@ -264,6 +275,7 @@ export class SuperAdminAnnouncementsService {
       body: cfg.welcomeMessageBody || DEFAULT_WELCOME.body,
       audience: cfg.welcomeMessageAudience === 'ALL' ? 'ALL' : 'INDEPENDENT',
       channels: cfg.welcomeMessageChannels?.length ? cfg.welcomeMessageChannels : DEFAULT_WELCOME.channels,
+      openTarget: cleanAnnouncementLink(cfg.welcomeMessageOpenTarget, DEFAULT_WELCOME.openTarget),
     };
   }
 
@@ -275,6 +287,7 @@ export class SuperAdminAnnouncementsService {
       body: String(dto.body ?? current.body).trim().slice(0, 4000),
       audience: dto.audience === 'ALL' ? 'ALL' : dto.audience === 'INDEPENDENT' ? 'INDEPENDENT' : current.audience,
       channels: (dto.channels ?? current.channels).filter((c) => ['IN_APP', 'PUSH', 'EMAIL'].includes(c)),
+      openTarget: cleanAnnouncementLink(dto.openTarget, current.openTarget),
     };
     if (next.enabled && (!next.title || !next.body)) {
       throw new BadRequestException('Add a title and a message before turning the welcome message on.');
@@ -288,6 +301,7 @@ export class SuperAdminAnnouncementsService {
       welcomeMessageBody: next.body,
       welcomeMessageAudience: next.audience,
       welcomeMessageChannels: next.channels,
+      welcomeMessageOpenTarget: next.openTarget,
     };
     await this.prisma.platformConfig.upsert({
       where: { key: 'GLOBAL' },

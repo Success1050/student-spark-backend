@@ -52,6 +52,8 @@ export class PortalsService {
     return {
       ...publicItem,
       applyUrl: '',
+      // A document can hold the application details too, so it opens after Apply.
+      attachmentUrl: publicItem.attachmentUrl ? '' : publicItem.attachmentUrl,
       summary: scrub(publicItem.summary),
       fullContent: scrub(publicItem.fullContent),
       eligibilitySummary: scrub(publicItem.eligibilitySummary),

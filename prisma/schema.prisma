@@ -250,6 +250,7 @@ model PlatformConfig {
   /// INDEPENDENT = only independent students; ALL = everyone who signs up.
   welcomeMessageAudience              String   @default("INDEPENDENT")
   welcomeMessageChannels              String[] @default(["IN_APP", "PUSH"])
+  welcomeMessageOpenTarget            String   @default("NOTIFICATIONS")
   geminiApiKeyOverride                String?
   aiResearchSourcesJson               Json?
   aiBookSourcesJson                   Json?
@@ -3016,6 +3017,9 @@ model CuratedOpportunity {
   sourceDomain        String?
   sourceUrlHash       String                 @unique
   imageUrl            String?
+  /// Document attached by the admin (PDF, Word, etc.). Images use imageUrl.
+  attachmentUrl       String?
+  attachmentName      String?
   deadlineAt          DateTime?
   eventStartAt        DateTime?
   isPinned            Boolean                @default(false)
@@ -3097,6 +3101,7 @@ model SuperAdminBroadcast {
   targetRoles       String[]             @default([])
   /// Only users who joined in the last N days (null = no limit).
   newWithinDays     Int?
+  openTarget        String?
   recipientCount    Int                  @default(0)
   deliveredChannels String[]             @default(["IN_APP", "PUSH", "EMAIL"])
   createdAt         DateTime             @default(now())

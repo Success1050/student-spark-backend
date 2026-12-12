@@ -27,6 +27,7 @@ import {
   SCHOOL_MODULE_CATALOG,
   SchoolEntitlementsService,
 } from '../entitlements/school-entitlements.service.js';
+import { ANNOUNCEMENT_LINKS, cleanAnnouncementLink } from '../super-admin/announcement-links.js';
 
 const GOOGLE_JWKS = createRemoteJWKSet(
   new URL('https://www.googleapis.com/oauth2/v3/certs'),
@@ -65,6 +66,7 @@ export class AuthService {
             welcomeMessageBody: true,
             welcomeMessageAudience: true,
             welcomeMessageChannels: true,
+            welcomeMessageOpenTarget: true,
           },
         })
         .catch(() => null);
@@ -82,7 +84,7 @@ export class AuthService {
           title: fill(cfg!.welcomeMessageTitle!),
           body: fill(cfg!.welcomeMessageBody!),
           category: 'SYSTEM',
-          deepLink: '/(main)/Home',
+          deepLink: ANNOUNCEMENT_LINKS[cleanAnnouncementLink(cfg!.welcomeMessageOpenTarget, 'NOTIFICATIONS')],
           channels: {
             inApp: channels.includes('IN_APP'),
             push: channels.includes('PUSH'),

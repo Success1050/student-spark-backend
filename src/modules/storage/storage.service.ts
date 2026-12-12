@@ -110,7 +110,7 @@ export class StorageService {
   async uploadDocumentBuffer(
     fileBuffer: Buffer,
     fileName: string,
-    folder: 'community-docs' | 'notes' | 'past-questions' | 'marketplace' | 'report-cards' = 'community-docs',
+    folder: 'community-docs' | 'notes' | 'past-questions' | 'marketplace' | 'report-cards' | 'opportunities' = 'community-docs',
   ): Promise<{ filePath: string; publicUrl: string }> {
     this.logger.log(`Uploading document ${fileName} (${fileBuffer.byteLength} bytes) to Cloudinary/${folder}`);
 
@@ -143,7 +143,7 @@ export class StorageService {
   async uploadImageBuffer(
     fileBuffer: Buffer,
     fileName: string,
-    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' | 'school-logos' | 'support-screenshots' = 'sug-candidates',
+    folder: 'sug-candidates' | 'avatars' | 'marketplace' | 'community-images' | 'school-logos' | 'support-screenshots' | 'opportunities' = 'sug-candidates',
   ): Promise<{ filePath: string; publicUrl: string }> {
     this.logger.log(`Uploading image ${fileName} (${fileBuffer.byteLength} bytes) to Cloudinary/${folder}`);
 

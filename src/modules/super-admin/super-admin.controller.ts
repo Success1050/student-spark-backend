@@ -821,6 +821,8 @@ export class SuperAdminController {
       applyUrl: string;
       sourceName?: string;
       imageUrl?: string;
+      attachmentUrl?: string;
+      attachmentName?: string;
       deadlineAt?: string;
       eventStartAt?: string;
       isPinned?: boolean;
@@ -831,6 +833,16 @@ export class SuperAdminController {
     },
   ) {
     return this.commsPortals.createManualOpportunity(actorId, dto);
+  }
+
+  /** Upload an image or document to attach to a post (max 15 MB). */
+  @Post('opportunities/upload-file')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))
+  uploadOpportunityFile(
+    @UploadedFile()
+    file?: { buffer?: Buffer; originalname?: string; mimetype?: string },
+  ) {
+    return this.commsPortals.uploadOpportunityFile(file);
   }
 
   @Patch('opportunities/:id')
@@ -906,6 +918,7 @@ export class SuperAdminController {
       targetRoles?: string[];
       newWithinDays?: number | null;
       channels?: string[];
+      openTarget?: string;
     },
   ) {
     return this.announcements.sendAnnouncement(actorId, dto);
@@ -940,6 +953,7 @@ export class SuperAdminController {
       body?: string;
       audience?: 'INDEPENDENT' | 'ALL';
       channels?: string[];
+      openTarget?: string;
     },
   ) {
     return this.announcements.updateWelcomeMessage(actorId, dto);

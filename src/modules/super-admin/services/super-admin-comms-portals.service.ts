@@ -17,6 +17,7 @@ import { createHash } from 'crypto';
 import { PrismaService } from '../../../database/prisma.service.js';
 import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
+import { StorageService } from '../../storage/storage.service.js';
 import {
   decodeHtmlEntities,
   sanitizeOpportunityRecord,
@@ -28,6 +29,7 @@ export class SuperAdminCommsPortalsService {
     private readonly prisma: PrismaService,
     private readonly auditLog: AuditLogService,
     private readonly notifications: NotificationsService,
+    private readonly storage: StorageService,
   ) {}
 
   async listOpportunities(query: {
@@ -97,6 +99,12 @@ export class SuperAdminCommsPortalsService {
    * Normalizes an application URL or email (e.g. `hr@x.com` -> `mailto:hr@x.com`,
    * `example.com/jobs` -> `https://example.com/jobs`) and derives a clean `sourceDomain`.
    */
+  /** Only http(s) links are stored as attachments. */
+  private cleanFileUrl(value: unknown): string | null {
+    const url = String(value || '').trim();
+    return /^https:\/\//i.test(url) ? url.slice(0, 1000) : null;
+  }
+
   private normalizeApplyUrlAndSource(rawApplyUrl: string): {
     applyUrl: string;
     sourceDomain: string;
@@ -131,6 +139,29 @@ export class SuperAdminCommsPortalsService {
     return { applyUrl, sourceDomain };
   }
 
+  /**
+   * Uploads a file for a post. Images become the post picture; documents (PDF, Word,
+   * PowerPoint, Excel, text) are attached for people to open or download.
+   */
+  async uploadOpportunityFile(
+    file: { buffer?: Buffer; originalname?: string; mimetype?: string } | undefined,
+  ) {
+    if (!file?.buffer?.length) throw new BadRequestException('Choose a file to upload.');
+    const name = String(file.originalname || 'file').slice(0, 120);
+    const mime = String(file.mimetype || '').toLowerCase();
+    const ext = (name.split('.').pop() || '').toLowerCase();
+    const isImage = /^image\/(png|jpe?g|webp|gif)$/.test(mime) || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext);
+    const DOC_EXT = ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'txt', 'csv'];
+    if (!isImage && !DOC_EXT.includes(ext)) {
+      throw new BadRequestException('Upload an image (PNG, JPG, WEBP, GIF) or a document (PDF, Word, PowerPoint, Excel, TXT).');
+    }
+    const safeName = `${Date.now()}_${name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const uploaded = isImage
+      ? await this.storage.uploadImageBuffer(file.buffer, safeName, 'opportunities')
+      : await this.storage.uploadDocumentBuffer(file.buffer, safeName, 'opportunities');
+    return { success: true, kind: isImage ? 'IMAGE' : 'DOCUMENT', url: uploaded.publicUrl, name };
+  }
+
   async createManualOpportunity(
     actorId: string,
     dto: {
@@ -146,6 +177,8 @@ export class SuperAdminCommsPortalsService {
       applyUrl: string;
       sourceName?: string;
       imageUrl?: string;
+      attachmentUrl?: string;
+      attachmentName?: string;
       deadlineAt?: string;
       eventStartAt?: string;
       isPinned?: boolean;
@@ -192,6 +225,8 @@ export class SuperAdminCommsPortalsService {
         sourceDomain,
         sourceUrlHash,
         imageUrl: dto.imageUrl ? decodeHtmlEntities(String(dto.imageUrl)).trim() || null : null,
+        attachmentUrl: this.cleanFileUrl(dto.attachmentUrl),
+        attachmentName: dto.attachmentUrl ? String(dto.attachmentName || 'Attachment').trim().slice(0, 120) : null,
         deadlineAt: dto.deadlineAt ? new Date(dto.deadlineAt) : null,
         eventStartAt: dto.eventStartAt ? new Date(dto.eventStartAt) : null,
         isPinned: Boolean(dto.isPinned),
@@ -249,6 +284,14 @@ export class SuperAdminCommsPortalsService {
           ? {
               imageUrl: dto.imageUrl
                 ? decodeHtmlEntities(String(dto.imageUrl)).trim() || null
+                : null,
+            }
+          : {}),
+        ...(dto.attachmentUrl !== undefined
+          ? {
+              attachmentUrl: this.cleanFileUrl(dto.attachmentUrl),
+              attachmentName: dto.attachmentUrl
+                ? String(dto.attachmentName || 'Attachment').trim().slice(0, 120)
                 : null,
             }
           : {}),
