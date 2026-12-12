@@ -209,6 +209,20 @@ enum BroadcastTargetScope {
   TERTIARY_ADMINS
   NON_TERTIARY_ADMINS
   SPECIFIC_SCHOOLS
+  /// Everyone (except super admins)
+  ALL_USERS
+  /// Students not in any school
+  ALL_INDEPENDENTS
+  /// Independent students who joined in the last `newWithinDays` days
+  NEW_INDEPENDENTS
+  /// Everyone who belongs to any school (filter with targetRoles)
+  ALL_SCHOOL_USERS
+  /// Members of universities / polytechnics
+  TERTIARY_USERS
+  /// Members of secondary / other schools
+  NON_TERTIARY_USERS
+  /// Members of the schools in targetSchoolIds (filter with targetRoles)
+  SCHOOL_USERS
 }
 
 // ============================================================================
@@ -229,6 +243,13 @@ model PlatformConfig {
   aiSummarizerModel                   String   @default("gpt-4o-mini")
   aiQuizModel                         String   @default("gpt-4o-mini")
   aiResearchModel                     String   @default("gpt-4o-mini")
+  /// Custom welcome message sent automatically when someone signs up.
+  welcomeMessageEnabled               Boolean  @default(false)
+  welcomeMessageTitle                 String?
+  welcomeMessageBody                  String?  @db.Text
+  /// INDEPENDENT = only independent students; ALL = everyone who signs up.
+  welcomeMessageAudience              String   @default("INDEPENDENT")
+  welcomeMessageChannels              String[] @default(["IN_APP", "PUSH"])
   geminiApiKeyOverride                String?
   aiResearchSourcesJson               Json?
   aiBookSourcesJson                   Json?
@@ -3072,6 +3093,10 @@ model SuperAdminBroadcast {
   priority          BroadcastPriority    @default(NORMAL)
   targetScope       BroadcastTargetScope @default(ALL_ADMINS)
   targetSchoolIds   String[]             @default([])
+  /// For school audiences: only these roles (STUDENT, TEACHER, SCHOOL_ADMIN, SCHOOL_FINANCE, PARENT). Empty = all.
+  targetRoles       String[]             @default([])
+  /// Only users who joined in the last N days (null = no limit).
+  newWithinDays     Int?
   recipientCount    Int                  @default(0)
   deliveredChannels String[]             @default(["IN_APP", "PUSH", "EMAIL"])
   createdAt         DateTime             @default(now())

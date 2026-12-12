@@ -14,6 +14,7 @@ import { OpportunitiesResearchService } from './services/opportunities-research.
 import { BooksAiResearchService } from './services/books-ai-research.service.js';
 import { SuperAdminCommerceTrustService } from './services/super-admin-commerce-trust.service.js';
 import { SuperAdminCommsPortalsService } from './services/super-admin-comms-portals.service.js';
+import { SuperAdminAnnouncementsService } from './services/super-admin-announcements.service.js';
 import { SuperAdminSettingsService } from './services/super-admin-settings.service.js';
 
 @Module({
@@ -30,6 +31,7 @@ import { SuperAdminSettingsService } from './services/super-admin-settings.servi
     BooksAiResearchService,
     SuperAdminCommerceTrustService,
     SuperAdminCommsPortalsService,
+    SuperAdminAnnouncementsService,
     SuperAdminSettingsService,
     AdminJobsService,
   ],

@@ -42,6 +42,7 @@ import { OpportunityPasteService } from './services/opportunity-paste.service.js
 import { BooksAiResearchService } from './services/books-ai-research.service.js';
 import { SuperAdminCommerceTrustService } from './services/super-admin-commerce-trust.service.js';
 import { SuperAdminCommsPortalsService } from './services/super-admin-comms-portals.service.js';
+import { SuperAdminAnnouncementsService } from './services/super-admin-announcements.service.js';
 import { SuperAdminSettingsService } from './services/super-admin-settings.service.js';
 
 @Controller(['super-admin', 'api/super-admin'])
@@ -57,6 +58,7 @@ export class SuperAdminController {
     private readonly booksResearch: BooksAiResearchService,
     private readonly commerceTrust: SuperAdminCommerceTrustService,
     private readonly commsPortals: SuperAdminCommsPortalsService,
+    private readonly announcements: SuperAdminAnnouncementsService,
     private readonly settings: SuperAdminSettingsService,
     private readonly adminJobs: AdminJobsService,
   ) {}
@@ -888,6 +890,59 @@ export class SuperAdminController {
     },
   ) {
     return this.commsPortals.sendAdminBroadcast(actorId, dto);
+  }
+
+  /** Announcement to any audience: everyone, independents, newly joined, school members by role... */
+  @Post('broadcasts/announce')
+  sendAnnouncement(
+    @UserId() actorId: string,
+    @Body()
+    dto: {
+      subject: string;
+      body: string;
+      priority?: BroadcastPriority;
+      targetScope: BroadcastTargetScope;
+      targetSchoolIds?: string[];
+      targetRoles?: string[];
+      newWithinDays?: number | null;
+      channels?: string[];
+    },
+  ) {
+    return this.announcements.sendAnnouncement(actorId, dto);
+  }
+
+  /** How many people an audience would reach (shown before sending). */
+  @Post('broadcasts/preview-audience')
+  previewAnnouncementAudience(
+    @Body()
+    dto: {
+      targetScope: BroadcastTargetScope;
+      targetSchoolIds?: string[];
+      targetRoles?: string[];
+      newWithinDays?: number | null;
+    },
+  ) {
+    return this.announcements.previewAudience(dto);
+  }
+
+  @Get('welcome-message')
+  getWelcomeMessage() {
+    return this.announcements.getWelcomeMessage();
+  }
+
+  @Put('welcome-message')
+  updateWelcomeMessage(
+    @UserId() actorId: string,
+    @Body()
+    dto: {
+      enabled?: boolean;
+      title?: string;
+      body?: string;
+      audience?: 'INDEPENDENT' | 'ALL';
+      channels?: string[];
+    },
+  ) {
+    return this.announcements.updateWelcomeMessage(actorId, dto);
   }
 
   @Get('broadcasts')

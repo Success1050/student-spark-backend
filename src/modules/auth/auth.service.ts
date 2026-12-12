@@ -47,6 +47,67 @@ export class AuthService {
   ) {}
 
   /**
+   * Welcome notification for a new sign-up. Uses the super admin's custom welcome message
+   * (Super Admin → Broadcasts) when it is switched on and the user is in its audience;
+   * otherwise the standard welcome. {name} in the message becomes the user's name.
+   */
+  private async sendWelcomeMessage(
+    user: { id: string; role: string; schoolId: string | null },
+    fullName: string,
+  ) {
+    try {
+      const cfg = await this.prisma.platformConfig
+        .findUnique({
+          where: { key: 'GLOBAL' },
+          select: {
+            welcomeMessageEnabled: true,
+            welcomeMessageTitle: true,
+            welcomeMessageBody: true,
+            welcomeMessageAudience: true,
+            welcomeMessageChannels: true,
+          },
+        })
+        .catch(() => null);
+      const isIndependent = user.role === 'STUDENT' && !user.schoolId;
+      const useCustom =
+        Boolean(cfg?.welcomeMessageEnabled && cfg.welcomeMessageTitle && cfg.welcomeMessageBody) &&
+        (cfg!.welcomeMessageAudience === 'ALL' || isIndependent);
+      const name = fullName || 'there';
+
+      if (useCustom) {
+        const channels = cfg!.welcomeMessageChannels?.length ? cfg!.welcomeMessageChannels : ['IN_APP', 'PUSH'];
+        const fill = (t: string) => t.replace(/\{name\}/gi, name);
+        await this.notifications.dispatchNotification({
+          userId: user.id,
+          title: fill(cfg!.welcomeMessageTitle!),
+          body: fill(cfg!.welcomeMessageBody!),
+          category: 'SYSTEM',
+          deepLink: '/(main)/Home',
+          channels: {
+            inApp: channels.includes('IN_APP'),
+            push: channels.includes('PUSH'),
+            email: channels.includes('EMAIL'),
+          },
+          emailSubject: fill(cfg!.welcomeMessageTitle!),
+        });
+        return;
+      }
+
+      await this.notifications.dispatchNotification({
+        userId: user.id,
+        title: '🎉 Welcome to StudentSpark!',
+        body: `Hi ${name}, your AI study companion, E-Library, and smart academic tracker are ready. Upload your first note to get started!`,
+        category: 'SYSTEM',
+        deepLink: '/(main)/notesQuizes',
+        channels: { inApp: true, push: true, email: true },
+        emailSubject: 'Welcome to StudentSpark — Your AI Academic Super-App!',
+      });
+    } catch {
+      // A welcome message must never break sign-up.
+    }
+  }
+
+  /**
    * Plan seat limit for students joining with a school code (only while school subscriptions are
    * enforced). Same counting as SchoolsService.getSeatUsage.
    */
@@ -331,15 +392,7 @@ export class AuthService {
     const tokens = await this.signTokens(createdUser);
     const formattedUser = this.formatAuthUser(createdUser);
 
-    void this.notifications.dispatchNotification({
-      userId: createdUser.id,
-      title: '🎉 Welcome to StudentSpark!',
-      body: `Hi ${formattedUser.fullName}, your AI study companion, E-Library, and smart academic tracker are ready. Upload your first note to get started!`,
-      category: 'SYSTEM',
-      deepLink: '/(main)/notesQuizes',
-      channels: { inApp: true, push: true, email: true },
-      emailSubject: 'Welcome to StudentSpark — Your AI Academic Super-App!',
-    });
+    void this.sendWelcomeMessage(createdUser, formattedUser.fullName);
 
     if (referredById) {
       void this.notifications.dispatchNotification({
@@ -1387,15 +1440,7 @@ export class AuthService {
         }
 
         const formattedCreated = this.formatAuthUser(createdUser);
-        void this.notifications.dispatchNotification({
-          userId: createdUser.id,
-          title: '🎉 Welcome to StudentSpark!',
-          body: `Hi ${formattedCreated.fullName}, your AI study companion, E-Library, and smart academic tracker are ready. Upload your first note to get started!`,
-          category: 'SYSTEM',
-          deepLink: '/(main)/notesQuizes',
-          channels: { inApp: true, push: true, email: true },
-          emailSubject: 'Welcome to StudentSpark — Your AI Academic Super-App!',
-        });
+        void this.sendWelcomeMessage(createdUser, formattedCreated.fullName);
 
         if (referredById) {
           void this.notifications.dispatchNotification({
