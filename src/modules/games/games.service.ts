@@ -554,7 +554,7 @@ export class GamesService {
     const note = dto.noteId
       ? await this.prisma.note.findUnique({
           where: { id: dto.noteId },
-          select: { id: true, title: true, listsOfTopic: true, summary: true, userId: true, schoolId: true, classId: true },
+          select: { id: true, title: true, listsOfTopic: true, summary: true, userId: true, schoolId: true, classId: true, updatedAt: true },
         })
       : null;
     // Only your own notes, or class notes shared within your school, can become games.
@@ -565,6 +565,8 @@ export class GamesService {
     }
     const noteTitle = usableNote?.title;
     const noteContext = usableNote ? buildNoteContext(usableNote) : '';
+    // Saved game questions are reused per note; editing the note starts a fresh bank.
+    const noteKey = usableNote ? `${usableNote.id}:${usableNote.updatedAt?.getTime?.() ?? ''}` : undefined;
 
     if (dto.mode === 'MEMORY_MATCH') {
       const pairCount = clampToRange(dto.pairCount, SOLO_LIMITS.MEMORY.count, 6);
@@ -573,6 +575,7 @@ export class GamesService {
 
       if (usableNote) {
         try {
+          pairs = await this.generalContent.noteBank<MemoryPair>('MEMORY', noteKey!, difficulty, async (avoid) => {
           const raw = await this.openaiService.chatCompletion({
             taskType: 'QUIZ',
             temperature: 0.5,
@@ -592,13 +595,14 @@ RULES
 - EASY: core ideas. MEDIUM: important details. HARD: finer details, numbers and distinctions.
 - "kind" is "TERM" (term -> meaning), "QUESTION" (question -> answer) or "FORMULA" (formula -> what it calculates).
 
-Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'MEMORY'))}
+Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}${this.generalContent.avoidText(avoid)}
 
 NOTE:
 ${noteContext}`,
           });
           const parsed = parseAiJson(raw);
-          pairs = validateMemoryPairs(Array.isArray(parsed) ? parsed : parsed?.pairs);
+          return validateMemoryPairs(Array.isArray(parsed) ? parsed : parsed?.pairs);
+          }, Math.max(4, pairCount), { userId, keyOf: (p) => p.prompt });
         } catch (err) {
           this.logger.warn(`Memory match AI generation failed: ${(err as Error).message}`);
         }
@@ -659,6 +663,7 @@ ${noteContext}`,
 
       if (usableNote) {
         try {
+          rounds = await this.generalContent.noteBank<ConceptScrambleRound>('SCRAMBLE', noteKey!, difficulty, async (avoid) => {
           const raw = await this.openaiService.chatCompletion({
             taskType: 'QUIZ',
             temperature: 0.6,
@@ -673,17 +678,18 @@ For each round give:
 - "hints": exactly 3 extra hints, from vague to very helpful, each about the concept's meaning, use or context (e.g. "Where is it used?", an example, a related idea). NEVER reveal letters, the letter count, or the word itself.
 If the note is not academic (e.g. a CV), use key words from it (skills, tools, roles, places).
 
-Reply ONLY with JSON: {"rounds":[{"word":"PROTOTYPE","clue":"...","hints":["...","...","..."]}]}${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'SCRAMBLE'))}
+Reply ONLY with JSON: {"rounds":[{"word":"PROTOTYPE","clue":"...","hints":["...","...","..."]}]}${this.generalContent.avoidText(avoid)}
 
 NOTE:
 ${noteContext}`,
           });
           const parsed = parseAiJson(raw);
           const items: any[] = Array.isArray(parsed) ? parsed : parsed?.rounds || [];
-          rounds = validateScrambleRounds(items, usableNote.title.slice(0, 30)).map((r) => ({
+          return validateScrambleRounds(items, usableNote.title.slice(0, 30)).map((r) => ({
             ...r,
             category: usableNote.title.slice(0, 30),
           }));
+          }, Math.max(3, roundCount), { userId, keyOf: (r) => r.word });
         } catch (err) {
           this.logger.warn(`Concept scramble AI generation failed: ${(err as Error).message}`);
         }
@@ -759,6 +765,7 @@ ${noteContext}`,
         focus: dto.focus,
         noteContext: usableNote ? noteContext : undefined,
         noteTitle,
+        noteKey,
         count: rounds,
       });
       return {
@@ -782,6 +789,7 @@ ${noteContext}`,
         focus: dto.focus,
         noteContext: usableNote ? noteContext : undefined,
         noteTitle,
+        noteKey,
         count: questionCount,
       });
       return {
@@ -825,6 +833,7 @@ ${noteContext}`,
       if (wantsNote && usableNote) {
         const target = proceduralTopics.length > 0 ? Math.ceil(questionCount / 2) : questionCount;
         try {
+          const bank = await this.generalContent.noteBank<SpeedMathQuestion>('SPEED_MATH', noteKey!, difficulty, async (avoid) => {
           const raw = await this.openaiService.chatCompletion({
             taskType: 'QUIZ',
             temperature: 0.5,
@@ -835,16 +844,19 @@ ${noteContext}`,
 If the note has no formulas or numbers, write quick recall questions about its key facts instead.
 Each question: max 90 characters; exactly 4 short options (max 25 chars each); one correct answer.
 
-Reply ONLY with JSON: {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"category":"Short topic"}]}
+Reply ONLY with JSON: {"questions":[{"question":"...","options":["...","...","...","..."],"correctIndex":0,"category":"Short topic"}]}${this.generalContent.avoidText(avoid)}
 
 NOTE:
 ${noteContext}`,
           });
           const parsed = parseAiJson(raw);
-          noteQuestions = validateMcqItems(
+          return validateMcqItems(
             Array.isArray(parsed) ? parsed : parsed?.questions,
             usableNote.title.slice(0, 24),
-          ).slice(0, target);
+          );
+          }, Math.min(target, 4), { userId, keyOf: (q) => q.question });
+          noteQuestions = shuffleArray(bank).slice(0, target);
+          this.generalContent.rememberServed(userId, 'SPEED_MATH', noteQuestions.map((q) => q.question));
         } catch (err) {
           this.logger.warn(`Speed math note questions failed: ${(err as Error).message}`);
         }
@@ -1174,11 +1186,11 @@ ${noteContext}`,
       try {
         const note = await this.prisma.note.findUnique({
           where: { id: noteId },
-          select: { title: true, summary: true },
+          select: { title: true, summary: true, updatedAt: true },
         });
 
         if (note && note.summary) {
-          const prompt = `Generate exactly ${total} balanced multiple-choice questions for a live academic quiz battle based on this note:
+          const buildPrompt = (avoid: string[]) => `Generate exactly ${total} balanced multiple-choice questions for a live academic quiz battle based on this note:
 Title: ${note.title}
 Content: ${(note.summary || '').slice(0, total > 5 ? 6000 : 3000)}
 ${levelLine}
@@ -1193,22 +1205,23 @@ Return ONLY valid JSON matching this structure:
     "explanation": "Brief 1-sentence reason why this is correct",
     "category": "${category || note.title || 'Academic Concept'}"
   }
-]${this.generalContent.avoidText(this.generalContent.recentKeys(userId, 'BATTLE'))}`;
+]${this.generalContent.avoidText(avoid)}`;
 
+          // Saved questions for this note are reused; the AI only tops the bank up.
+          const buildFromNote = async (avoid: string[]): Promise<BattleQuestion[]> => {
           const rawText = await this.openaiService.chatCompletion({
             taskType: 'QUIZ',
             systemPrompt:
               'You are an expert university professor creating competitive, fair, 4-choice academic quiz battle questions. Always return raw JSON only.',
-            userPrompt: prompt,
+            userPrompt: buildPrompt(avoid),
             temperature: 0.6,
             maxTokens: Math.min(4000, 260 * total + 200),
           });
 
           const cleanJson = (rawText || '[]').replace(/```json\n?|\n?```/g, '').trim();
           const parsed = JSON.parse(cleanJson);
-
-          if (Array.isArray(parsed) && parsed.length >= Math.min(3, total)) {
-            const fromNote = parsed.slice(0, total).map((q: any, idx: number) => ({
+          if (!Array.isArray(parsed)) return [];
+          return parsed.map((q: any, idx: number) => ({
               id: q.id || `battle-ai-${idx + 1}`,
               question: String(q.question),
               options: Array.isArray(q.options)
@@ -1224,6 +1237,20 @@ Return ONLY valid JSON matching this structure:
                 q.correctIndex >= 0 &&
                 q.correctIndex < 4,
             );
+          };
+          const bank = await this.generalContent.noteBank<BattleQuestion>(
+            'BATTLE',
+            `${noteId}:${note.updatedAt?.getTime?.() ?? ''}`,
+            opts.difficulty || 'MIXED',
+            buildFromNote,
+            Math.min(3, total),
+            { userId, keyOf: (q) => q.question },
+          );
+
+          if (bank.length >= Math.min(3, total)) {
+            const fromNote = shuffleArray(bank)
+              .slice(0, total)
+              .map((q, idx) => ({ ...q, id: `battle-ai-${idx + 1}` }));
             if (fromNote.length >= total) {
               this.generalContent.rememberServed(userId, 'BATTLE', fromNote.map((q: BattleQuestion) => q.question));
               return fromNote;

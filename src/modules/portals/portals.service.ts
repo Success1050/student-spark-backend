@@ -33,7 +33,13 @@ export class PortalsService {
     const { aiVerificationNotes: _omit, ...publicItem } =
       sanitizeOpportunityRecord(item);
     const open = unlocked === true || PortalsService.isUngated(item) || unlocked.has(String(item.id));
-    if (open) return { ...publicItem, applyLocked: false, applyKind: PortalsService.applyKindOf(item.applyUrl) };
+    if (open) {
+      return {
+        ...publicItem,
+        applyLocked: false,
+        applyKind: PortalsService.applyKindOf(PortalsService.effectiveApplyUrl(item)),
+      };
+    }
     // Hard lock: the apply link / email never leaves the server until Apply is used (rule: free uses,
     // credits or plan). Links and emails inside the text are hidden too.
     const scrub = (v: unknown) =>
@@ -51,13 +57,32 @@ export class PortalsService {
       eligibilitySummary: scrub(publicItem.eligibilitySummary),
       benefitOrSalary: scrub(publicItem.benefitOrSalary),
       applyLocked: true,
-      applyKind: PortalsService.applyKindOf(item.applyUrl),
+      applyKind: PortalsService.applyKindOf(PortalsService.effectiveApplyUrl(item)),
     };
   }
 
   /** News articles are for reading, not applying: their link is never locked. */
   private static isUngated(item: { category?: unknown }) {
     return item?.category === 'NEWS';
+  }
+
+  /**
+   * The link/email the Apply button should open: the apply link, or else the first
+   * application email or web link written inside the post. Empty = nothing to open,
+   * so the apps hide the button instead of showing an empty one.
+   */
+  private static effectiveApplyUrl(item: {
+    applyUrl?: unknown;
+    fullContent?: unknown;
+    summary?: unknown;
+  }): string {
+    const direct = String(item?.applyUrl || '').trim();
+    if (direct) return direct;
+    const text = `${String(item?.fullContent || '')}\n${String(item?.summary || '')}`;
+    const email = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+    if (email) return `mailto:${email}`;
+    const url = (text.match(/https?:\/\/[^\s)"'<>]+/gi) || []).find((u) => !/studentspark\.ng/i.test(u));
+    return url || '';
   }
 
   /** Lets the app label the button ("Apply" vs "Email") without seeing the target. */
@@ -273,9 +298,13 @@ export class PortalsService {
     await this.resolveCallerContext(userId);
     const exists = await this.prisma.curatedOpportunity.findUnique({
       where: { id },
-      select: { id: true, status: true, category: true },
+      select: { id: true, status: true, category: true, applyUrl: true, fullContent: true, summary: true },
     });
     if (!exists || exists.status !== OpportunityStatus.APPROVED) throw new NotFoundException('Opportunity not found');
+    // Nothing to open (e.g. a news post without a link): don't charge a free apply or credits.
+    if (!PortalsService.effectiveApplyUrl(exists)) {
+      throw new BadRequestException('This post has no application link. Read the details for how to apply.');
+    }
     const gate = PortalsService.isUngated(exists)
       ? { via: 'open' as const, creditsSpent: 0 }
       : await this.gates.consume(userId, 'opportunity_apply', id);
@@ -288,6 +317,7 @@ export class PortalsService {
     return {
       success: true,
       ...updated,
+      applyUrl: PortalsService.effectiveApplyUrl(exists),
       via: gate.via,
       creditsSpent: gate.creditsSpent,
       freeLeft: status.freeLeft,

@@ -27,15 +27,19 @@ export interface StudyProfile {
   label: string;
 }
 
-export type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE' | 'ORDER' | 'TRUE_FALSE';
+export type PoolKind = 'MEMORY' | 'SCRAMBLE' | 'BATTLE' | 'ORDER' | 'TRUE_FALSE' | 'SPEED_MATH';
 
 interface PoolEntry<T> {
   items: T[];
   createdAt: number;
 }
 
-const POOL_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_POOLS = 500;
+/** Most items kept per question bank (oldest dropped first). */
+const BANK_MAX = 300;
+/** Where game banks are stored in topic_contents (no extra table needed). */
+const BANK_EXAM_CODE = 'GAME';
+const BANK_KIND = 'GAME_POOL';
 
 const LEVEL_LABEL: Record<string, string> = {
   SECONDARY: 'secondary school',
@@ -46,8 +50,8 @@ const LEVEL_LABEL: Record<string, string> = {
 
 /**
  * AI content for "Play General" (no note) games, matched to the student's courses / class.
- * Pools are cached per (profile, game, difficulty) for a few hours and shared by students with
- * the same profile, so a game costs no tokens most of the time; each game samples a fresh mix.
+ * Questions go into a shared bank per (profile, game, difficulty), saved in the DB. Players are
+ * served items they haven't seen recently, and the AI is only called to top the bank up.
  */
 @Injectable()
 export class GeneralGameContentService {
@@ -155,7 +159,7 @@ export class GeneralGameContentService {
   /** Returns a cached pool or builds one (concurrent requests share the same AI call). */
   /** Recently served item keys per user + game kind (to avoid repeats across games). */
   private readonly recent = new Map<string, string[]>();
-  private static readonly RECENT_MAX = 60;
+  private static readonly RECENT_MAX = 200;
 
   recentKeys(userId: string | undefined, kind: PoolKind): string[] {
     return userId ? this.recent.get(`${userId}|${kind}`) || [] : [];
@@ -185,9 +189,12 @@ export class GeneralGameContentService {
   }
 
   /**
-   * Fresh AI content for EVERY game (players asked for new questions each time).
-   * - The prompt lists what this user saw recently, and repeats are filtered out.
-   * - The last good batch per profile is kept only as a fallback if the AI fails.
+   * Shared question bank per (profile, game, difficulty).
+   * - Each game is served from bank items this player hasn't seen recently: no AI call.
+   * - The AI is only called when the unseen items run below one game's worth; its new
+   *   items are added to the bank (deduplicated, capped), so the bank keeps growing and
+   *   players still get questions they haven't played.
+   * - The bank is saved in the DB (topic_contents, kind GAME_POOL) so it survives restarts.
    */
   private async pool<T>(
     kind: PoolKind,
@@ -197,52 +204,139 @@ export class GeneralGameContentService {
     minSize: number,
     opts: { userId?: string; keyOf?: (item: T) => string } = {},
   ): Promise<T[]> {
-    const key = this.key(kind, profile, difficulty);
-    const avoid = this.recentKeys(opts.userId, kind);
-    const flightKey = `${key}|${opts.userId || 'anon'}`;
+    return this.bankPool(this.key(kind, profile, difficulty), kind, difficulty, build, minSize, opts);
+  }
 
-    const running = this.inflight.get(flightKey);
-    if (running) return (await running) as T[];
+  /**
+   * The same shared bank for games made from one note. `noteKey` should change when the
+   * note is edited (e.g. id + updatedAt) so an edited note gets fresh questions.
+   */
+  async noteBank<T>(
+    kind: PoolKind,
+    noteKey: string,
+    difficulty: GameDifficulty | string,
+    build: (avoid: string[]) => Promise<T[]>,
+    minSize: number,
+    opts: { userId?: string; keyOf?: (item: T) => string } = {},
+  ): Promise<T[]> {
+    const key = createHash('sha1').update(`note|${noteKey}|${kind}|${difficulty}`.toLowerCase()).digest('hex');
+    return this.bankPool(key, kind, difficulty, build, minSize, opts);
+  }
 
-    const fresh = async (): Promise<T[]> => {
-      // One retry: AI calls occasionally time out or return unusable JSON.
-      let items: T[] = [];
-      try {
-        items = await build(avoid);
-      } catch (err) {
-        this.logger.warn(`General ${kind} content attempt failed, retrying: ${(err as Error).message}`);
-      }
-      if (items.length < minSize) items = await build(avoid);
-      // Drop anything the user has seen recently (if enough new items remain).
-      if (opts.keyOf && avoid.length) {
-        const seen = new Set(avoid);
-        const unseen = items.filter((it) => !seen.has(opts.keyOf!(it).toLowerCase().trim()));
-        if (unseen.length >= minSize) items = unseen;
-      }
-      return items;
-    };
+  private async bankPool<T>(
+    key: string,
+    kind: PoolKind,
+    difficulty: GameDifficulty | string,
+    build: (avoid: string[]) => Promise<T[]>,
+    minSize: number,
+    opts: { userId?: string; keyOf?: (item: T) => string } = {},
+  ): Promise<T[]> {
+    const keyOf = (it: T) => (opts.keyOf ? opts.keyOf(it) : JSON.stringify(it)).toLowerCase().trim();
+    const recent = this.recentKeys(opts.userId, kind);
+    const seen = new Set(recent);
 
-    const job = fresh()
-      .then((items) => {
-        if (items.length >= minSize) {
-          if (this.pools.size >= MAX_POOLS) {
-            const oldest = this.pools.keys().next().value;
-            if (oldest) this.pools.delete(oldest);
-          }
-          this.pools.set(key, { items, createdAt: Date.now() });
-          return items;
+    let bank = (await this.loadBank<T>(key, kind, difficulty)) || [];
+    let unseen = bank.filter((it) => !seen.has(keyOf(it)));
+    if (unseen.length >= minSize) return unseen;
+
+    // Not enough fresh items for this player: top the bank up with one AI call
+    // (concurrent requests for the same bank share it).
+    let job = this.inflight.get(key) as Promise<T[]> | undefined;
+    if (!job) {
+      const avoid = [...bank.slice(-20).map(keyOf), ...recent];
+      job = (async () => {
+        let items: T[] = [];
+        try {
+          items = await build(avoid);
+        } catch (err) {
+          this.logger.warn(`General ${kind} content attempt failed, retrying: ${(err as Error).message}`);
         }
-        throw new Error(`only ${items.length} usable items`);
-      })
-      .catch((err) => {
-        this.logger.warn(`General ${kind} content generation failed: ${(err as Error).message}`);
-        // Fallback: the last good batch for this profile (still better than fixed lists).
-        const hit = this.pools.get(key);
-        return hit && Date.now() - hit.createdAt < POOL_TTL_MS * 4 ? (hit.items as T[]) : ([] as T[]);
-      })
-      .finally(() => this.inflight.delete(flightKey));
-    this.inflight.set(flightKey, job as Promise<unknown[]>);
-    return job;
+        if (items.length < minSize) {
+          try {
+            items = await build(avoid);
+          } catch (err) {
+            this.logger.warn(`General ${kind} content generation failed: ${(err as Error).message}`);
+          }
+        }
+        return items;
+      })().finally(() => this.inflight.delete(key));
+      this.inflight.set(key, job as Promise<unknown[]>);
+    }
+    const added = await job;
+
+    if (added.length) {
+      const current = ((this.pools.get(key)?.items as T[]) || bank).slice();
+      const have = new Set(current.map(keyOf));
+      for (const it of added) {
+        const k = keyOf(it);
+        if (!have.has(k)) {
+          have.add(k);
+          current.push(it);
+        }
+      }
+      bank = current.slice(-BANK_MAX);
+      this.rememberBank(key, bank);
+      void this.saveBank(key, kind, difficulty, bank);
+    }
+
+    unseen = bank.filter((it) => !seen.has(keyOf(it)));
+    if (unseen.length >= minSize) return unseen;
+    // Still short (AI failed or the player has seen most of the bank): mix in the
+    // freshest items so the game can still start.
+    const fill = [...unseen, ...bank.filter((it) => seen.has(keyOf(it))).reverse()];
+    return fill.length >= minSize ? fill : added.length ? added : bank;
+  }
+
+  private rememberBank(key: string, items: unknown[]) {
+    if (!this.pools.has(key) && this.pools.size >= MAX_POOLS) {
+      const oldest = this.pools.keys().next().value;
+      if (oldest) this.pools.delete(oldest);
+    }
+    this.pools.set(key, { items, createdAt: Date.now() });
+  }
+
+  /** Bank from memory, else from the DB (loaded once per process). */
+  private async loadBank<T>(key: string, kind: PoolKind, difficulty: GameDifficulty | string): Promise<T[] | null> {
+    const hit = this.pools.get(key);
+    if (hit) return hit.items as T[];
+    try {
+      const row = await this.prisma.topicContent.findFirst({
+        where: { examCode: BANK_EXAM_CODE, subject: key, kind: BANK_KIND },
+        select: { contentJson: true },
+      });
+      const items = Array.isArray((row?.contentJson as any)?.items) ? ((row!.contentJson as any).items as T[]) : [];
+      this.rememberBank(key, items);
+      return items;
+    } catch (err) {
+      this.logger.warn(`Game bank load failed (${kind}/${difficulty}): ${(err as Error).message}`);
+      return null;
+    }
+  }
+
+  private async saveBank(key: string, kind: PoolKind, difficulty: GameDifficulty | string, items: unknown[]) {
+    try {
+      const contentJson = { items } as any;
+      const existing = await this.prisma.topicContent.findFirst({
+        where: { examCode: BANK_EXAM_CODE, subject: key, kind: BANK_KIND },
+        select: { id: true },
+      });
+      if (existing) {
+        await this.prisma.topicContent.update({ where: { id: existing.id }, data: { contentJson } });
+      } else {
+        await this.prisma.topicContent.create({
+          data: {
+            examCode: BANK_EXAM_CODE,
+            subject: key,
+            topic: kind,
+            kind: BANK_KIND,
+            difficulty: String(difficulty || 'MIXED'),
+            contentJson,
+          },
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Game bank save failed (${kind}): ${(err as Error).message}`);
+    }
   }
 
   private levelGuide(difficulty: GameDifficulty | string) {
@@ -290,8 +384,8 @@ Reply ONLY with JSON: {"pairs":[{"prompt":"...","match":"...","kind":"TERM"}]}${
       8,
       { userId, keyOf: (p) => p.prompt },
     );
-    const served = shuffle(pairs);
-    this.rememberServed(userId, 'MEMORY', served.slice(0, 8).map((p) => p.prompt));
+    // The caller picks the pairs it uses and records them as served.
+    const served = shuffle(pairs).slice(0, 14);
     return { pairs: served, label: profile.label };
   }
 
@@ -332,8 +426,8 @@ Reply ONLY with JSON: {"rounds":[{"word":"OSMOSIS","category":"Biology","clue":"
       5,
       { userId, keyOf: (r) => r.word },
     );
-    const servedRounds = shuffle(rounds);
-    this.rememberServed(userId, 'SCRAMBLE', servedRounds.slice(0, 10).map((r) => r.word));
+    // The caller picks the rounds it uses and records them as served.
+    const servedRounds = shuffle(rounds).slice(0, 14);
     return { rounds: servedRounds, label: profile.label };
   }
 
@@ -422,24 +516,34 @@ Reply ONLY with JSON: {"statements":[{"statement":"...","isTrue":true,"explanati
     focus?: string | null;
     noteContext?: string;
     noteTitle?: string;
+    /** Note id + version: reuse this note's saved rounds instead of calling the AI each game. */
+    noteKey?: string;
     count: number;
   }): Promise<{ rounds: OrderItRound[]; label: string }> {
     const system =
       'You design fair, accurate sequencing games for Nigerian students. Orders must be factually correct. Reply with JSON only.';
     if (o.noteContext) {
       try {
-        const raw = await this.openai.chatCompletion({
-          taskType: 'QUIZ',
-          temperature: 0.5,
-          maxTokens: 1800,
-          systemPrompt: system,
-          userPrompt: `${this.orderPrompt(o.count + 2, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(this.recentKeys(o.userId, 'ORDER'))}
+        const buildFromNote = async (avoid: string[]) => {
+          const raw = await this.openai.chatCompletion({
+            taskType: 'QUIZ',
+            temperature: 0.5,
+            maxTokens: 1800,
+            systemPrompt: system,
+            userPrompt: `${this.orderPrompt(o.count + 2, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(avoid)}
 
 NOTE:
 ${o.noteContext}`,
-        });
-        const parsed = parseAiJson(raw);
-        const rounds = validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, o.noteTitle || 'Note', 'order-note');
+          });
+          const parsed = parseAiJson(raw);
+          return validateOrderRounds(Array.isArray(parsed) ? parsed : parsed?.rounds, o.noteTitle || 'Note', 'order-note');
+        };
+        const rounds = o.noteKey
+          ? await this.noteBank<OrderItRound>('ORDER', o.noteKey, o.difficulty, buildFromNote, Math.min(3, o.count), {
+              userId: o.userId,
+              keyOf: (r) => r.title,
+            })
+          : await buildFromNote(this.recentKeys(o.userId, 'ORDER'));
         if (rounds.length >= 3) {
           const served = shuffle(rounds).slice(0, o.count);
           this.rememberServed(o.userId, 'ORDER', served.map((r) => r.title));
@@ -480,23 +584,37 @@ ${o.noteContext}`,
     focus?: string | null;
     noteContext?: string;
     noteTitle?: string;
+    /** Note id + version: reuse this note's saved statements instead of calling the AI each game. */
+    noteKey?: string;
     count: number;
   }): Promise<{ statements: TrueFalseStatement[]; label: string }> {
     const system = 'You write accurate, fair true-or-false quiz statements for Nigerian students. Reply with JSON only.';
     if (o.noteContext) {
       try {
-        const raw = await this.openai.chatCompletion({
-          taskType: 'QUIZ',
-          temperature: 0.5,
-          maxTokens: Math.min(3500, 90 * (o.count + 4) + 200),
-          systemPrompt: system,
-          userPrompt: `${this.trueFalsePrompt(o.count + 4, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(this.recentKeys(o.userId, 'TRUE_FALSE'))}
+        const buildFromNote = async (avoid: string[]) => {
+          const raw = await this.openai.chatCompletion({
+            taskType: 'QUIZ',
+            temperature: 0.5,
+            maxTokens: Math.min(3500, 90 * (o.count + 4) + 200),
+            systemPrompt: system,
+            userPrompt: `${this.trueFalsePrompt(o.count + 4, o.difficulty, 'using ONLY facts from the note below')}${this.avoidText(avoid)}
 
 NOTE:
 ${o.noteContext}`,
-        });
-        const parsed = parseAiJson(raw);
-        const st = validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, o.noteTitle || 'Note', 'tf-note');
+          });
+          const parsed = parseAiJson(raw);
+          return validateTrueFalse(Array.isArray(parsed) ? parsed : parsed?.statements, o.noteTitle || 'Note', 'tf-note');
+        };
+        const st = o.noteKey
+          ? await this.noteBank<TrueFalseStatement>(
+              'TRUE_FALSE',
+              o.noteKey,
+              o.difficulty,
+              buildFromNote,
+              Math.min(8, o.count),
+              { userId: o.userId, keyOf: (x) => x.statement },
+            )
+          : await buildFromNote(this.recentKeys(o.userId, 'TRUE_FALSE'));
         if (st.length >= Math.min(8, o.count)) {
           const served = shuffle(st).slice(0, o.count);
           this.rememberServed(o.userId, 'TRUE_FALSE', served.map((x) => x.statement));

@@ -155,11 +155,17 @@ export class SuperAdminCommsPortalsService {
       notifyUsers?: boolean;
     },
   ) {
-    if (!dto.title?.trim() || !dto.summary?.trim() || !dto.applyUrl?.trim()) {
-      throw new BadRequestException('Title, summary, and applyUrl are required');
+    // News posts are for reading, so they don't need an apply link.
+    const isNews = dto.category === OpportunityCategory.NEWS;
+    if (!dto.title?.trim() || !dto.summary?.trim() || (!isNews && !dto.applyUrl?.trim())) {
+      throw new BadRequestException(
+        isNews ? 'Title and summary are required' : 'Title, summary, and applyUrl are required',
+      );
     }
 
-    const { applyUrl, sourceDomain } = this.normalizeApplyUrlAndSource(dto.applyUrl);
+    const { applyUrl, sourceDomain } = dto.applyUrl?.trim()
+      ? this.normalizeApplyUrlAndSource(dto.applyUrl)
+      : { applyUrl: '', sourceDomain: dto.sourceName?.trim() || 'StudentSpark News' };
 
     const sourceUrlHash = createHash('sha256')
       .update(`${applyUrl.toLowerCase()}::${Date.now()}`)

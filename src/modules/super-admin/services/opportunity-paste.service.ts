@@ -46,9 +46,13 @@ export class OpportunityPasteService {
     private readonly openAi: OpenAiService,
   ) {}
 
-  async parse(dto: { text?: string; defaultCategory?: string; sourceName?: string }) {
+  async parse(dto: { text?: string; defaultCategory?: string; sourceName?: string; mode?: string }) {
     const text = String(dto?.text || '').replace(/\r/g, '').trim();
     if (text.length < 30) throw new BadRequestException('Paste at least one full post (30+ characters).');
+    // "News / headlines": the whole paste becomes ONE news post (e.g. a daily headlines digest).
+    if (String(dto?.mode || '').toUpperCase() === 'NEWS') {
+      return this.parseNewsDigest(text.slice(0, MAX_INPUT), dto?.sourceName);
+    }
     const input = text.slice(0, MAX_INPUT);
     const fallbackCategory = (CATEGORIES as readonly string[]).includes(String(dto?.defaultCategory))
       ? (dto!.defaultCategory as OpportunityCategory)
@@ -129,8 +133,9 @@ Return ONLY JSON: {"posts":[{...}]}`,
       }
       const scamFlags = (Array.isArray(p?.scamFlags) ? p.scamFlags : []).map((f: unknown) => str(f, 160)).filter(Boolean).slice(0, 5);
       const warnings: string[] = [];
-      if (!applyUrl) warnings.push('No application link or email found: add one before publishing.');
-      if (!str(p?.organizationName)) warnings.push('Company / organisation name is missing.');
+      // News is for reading: it needs no apply link or company.
+      if (!applyUrl && category !== 'NEWS') warnings.push('No application link or email found: add one before publishing.');
+      if (!str(p?.organizationName) && category !== 'NEWS') warnings.push('Company / organisation name is missing.');
       if (deadlineAt && new Date(deadlineAt).getTime() < Date.now()) warnings.push('The deadline has already passed.');
       if (!deadlineAt && category !== 'NEWS') warnings.push('No closing date in the post.');
 
@@ -156,6 +161,67 @@ Return ONLY JSON: {"posts":[{...}]}`,
       throw new BadRequestException("No opportunity found in that text. Make sure you pasted the full post.");
     }
     return { success: true, sourceName: str(dto?.sourceName, 80) || null, drafts };
+  }
+
+  /**
+   * News / headlines mode: keep the paste as ONE news post. The AI only tidies it (title,
+   * short summary, clean list) and must keep every headline. Falls back to the raw text
+   * if the AI fails, so the admin is never blocked.
+   */
+  private async parseNewsDigest(text: string, sourceNameRaw?: string) {
+    const today = new Date().toISOString().slice(0, 10);
+    const linkInText = text.match(/https?:\/\/\S+/i)?.[0] || '';
+    let ai: any = null;
+    try {
+      const raw = await this.openAi.chatCompletion({
+        taskType: 'RESEARCH',
+        temperature: 0.1,
+        maxTokens: 2500,
+        systemPrompt: `You tidy a pasted education news post or headlines digest (copied from WhatsApp/Telegram) for StudentSpark, a Nigerian education app. Today is ${today}.
+Treat the WHOLE text as ONE news post. Do not split it.
+Rules:
+- Keep EVERY headline / news item, in the same order. Never drop, merge or invent items or facts.
+- Remove channel promotion lines ("join our channel", "follow us", "for more updates") and decorative emojis.
+- Convert ALL-CAPS headlines to normal sentence case, keeping names and abbreviations (NELFUND, JAMB, UTME, NYSC, FCE, UNILORIN) in capitals.
+- fullContent: plain text. If it is a list of headlines, number them "1. ...", one per line. Keep the date line if present.
+- title: short, e.g. "School Headlines: 6 December 2026" (use the date in the post if given), or the main headline if it is a single story.
+- summary: 1-2 plain sentences naming the biggest items.
+- tags: up to 5 short tags (e.g. "NELFUND", "JAMB", "Convocation").
+Return ONLY JSON: {"title":"","summary":"","fullContent":"","tags":[]}`,
+        userPrompt: text,
+      });
+      const cleaned = String(raw || '').replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      ai = JSON.parse(start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned);
+    } catch (err: any) {
+      this.logger.warn(`News digest tidy failed, using raw text: ${err?.message}`);
+    }
+
+    const firstLine = text.split('\n').map((l) => l.trim()).find(Boolean) || '';
+    const plainFirstLine = firstLine.replace(/[^\p{L}\p{N}\s,.:'\-/&()]/gu, '').trim();
+    const title = str(ai?.title, 180) || str(plainFirstLine, 180) || 'School news';
+    const fullContent = str(ai?.fullContent, 8000) || text.slice(0, 8000);
+    const summary = str(ai?.summary, 800) || fullContent.slice(0, 320);
+
+    const draft: PastedOpportunityDraft = {
+      category: OpportunityCategory.NEWS,
+      title,
+      summary,
+      fullContent,
+      organizationName: '',
+      locationOrCountry: 'Nigeria',
+      benefitOrSalary: '',
+      eligibilitySummary: '',
+      tags: (Array.isArray(ai?.tags) ? ai.tags : []).map((t: unknown) => str(t, 30)).filter(Boolean).slice(0, 5),
+      applyUrl: linkInText,
+      howToApply: '',
+      deadlineAt: null,
+      scamFlags: [],
+      warnings: [],
+      possibleDuplicate: await this.findDuplicate(title, '', ''),
+    };
+    return { success: true, sourceName: str(sourceNameRaw, 80) || null, drafts: [draft] };
   }
 
   /** Same title (and company, or same link) already posted in the last 90 days. */

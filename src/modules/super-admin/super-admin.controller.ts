@@ -796,7 +796,9 @@ export class SuperAdminController {
    * (nothing is saved; publish each draft with POST opportunities).
    */
   @Post('opportunities/parse-text')
-  parseOpportunityText(@Body() dto: { text?: string; defaultCategory?: string; sourceName?: string }) {
+  parseOpportunityText(
+    @Body() dto: { text?: string; defaultCategory?: string; sourceName?: string; mode?: string },
+  ) {
     return this.opportunityPaste.parse(dto);
   }
 
