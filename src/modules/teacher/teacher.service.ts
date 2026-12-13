@@ -1916,7 +1916,7 @@ Return ONLY valid JSON with keys:
     });
   }
 
-  private async extractTextFromUploadedNote(payload: {
+  async extractTextFromUploadedNote(payload: {
     fileBase64?: string;
     fileName?: string;
     mimeType?: string;

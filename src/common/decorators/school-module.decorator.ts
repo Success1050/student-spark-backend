@@ -16,7 +16,8 @@ export type SchoolFeatureModule =
   | 'COURSE_REP_PORTAL'
   | 'LECTURER_ROYALTIES'
   | 'PROMOTIONS_ENGINE'
-  | 'PARENT_TERMINAL_REPORTS';
+  | 'PARENT_TERMINAL_REPORTS'
+  | 'EXAM_PAPER_GENERATOR';
 
 export const SCHOOL_MODULE_KEY = 'required_school_module';
 export const RequireSchoolModule = (...modules: SchoolFeatureModule[]) =>

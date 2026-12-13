@@ -1316,6 +1316,7 @@ export class SuperAdminSubscriptionsService {
     const premium: SchoolModule[] = [
       ...standard,
       'AI_STUDY_TOOLS',
+      'EXAM_PAPER_GENERATOR',
       'INTER_SCHOOL_OLYMPIADS',
       'PROMOTIONS_ENGINE',
       'INSTITUTION_VACANCIES',

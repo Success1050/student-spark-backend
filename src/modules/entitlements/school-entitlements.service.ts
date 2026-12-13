@@ -101,6 +101,12 @@ export const SCHOOL_MODULE_CATALOG: SchoolModuleMeta[] = [
     category: 'SHARED',
   },
   {
+    key: SchoolModule.EXAM_PAPER_GENERATOR,
+    label: 'AI Exam Paper Generator',
+    description: 'Teachers turn their notes into printable exam/test papers (objectives + theory); admins review and approve.',
+    category: 'SHARED',
+  },
+  {
     key: SchoolModule.AUTO_GRADING_REPORT_CARDS,
     label: 'Grading & Result Broadsheets',
     description: 'Weighted CA/exam grading, GPA/average engine, and official transcripts.',

@@ -86,6 +86,7 @@ enum SchoolModule {
   LECTURER_ROYALTIES
   PROMOTIONS_ENGINE
   PARENT_TERMINAL_REPORTS
+  EXAM_PAPER_GENERATOR
 }
 
 enum AttendanceStatus {
@@ -337,29 +338,29 @@ model PlanFeature {
 }
 
 model SchoolSubscriptionTier {
-  id                     String                      @id @default(uuid())
-  code                   String                      @unique
-  name                   String
-  description            String?
-  institutionCategory    InstitutionCategory         @default(ALL)
-  isDefaultFree          Boolean                     @default(false)
-  monthlyPriceNaira      Int                         @default(0)
-  yearlyPriceNaira       Int                         @default(0)
-  maxStudentSeats        Int                         @default(200)
-  maxStaffSeats          Int                         @default(50)
-  trialDays              Int                         @default(0)
+  id                          String                      @id @default(uuid())
+  code                        String                      @unique
+  name                        String
+  description                 String?
+  institutionCategory         InstitutionCategory         @default(ALL)
+  isDefaultFree               Boolean                     @default(false)
+  monthlyPriceNaira           Int                         @default(0)
+  yearlyPriceNaira            Int                         @default(0)
+  maxStudentSeats             Int                         @default(200)
+  maxStaffSeats               Int                         @default(50)
+  trialDays                   Int                         @default(0)
   /// FLAT = monthly/yearly prices. PER_STUDENT_TERM = students x price per student x terms.
-  pricingModel                 String                @default("FLAT")
-  pricePerStudentPerTermNaira  Int                   @default(0)
+  pricingModel                String                      @default("FLAT")
+  pricePerStudentPerTermNaira Int                         @default(0)
   /// Smallest number of students billed (so tiny schools still cover costs).
-  minBillableStudents          Int                   @default(0)
-  enabledModules         SchoolModule[]
-  isActive               Boolean                     @default(true)
-  schools                School[]
-  previousHistoryEntries SchoolSubscriptionHistory[] @relation("SubHistoryPrevTier")
-  newHistoryEntries      SchoolSubscriptionHistory[] @relation("SubHistoryNewTier")
-  createdAt              DateTime                    @default(now())
-  updatedAt              DateTime                    @updatedAt
+  minBillableStudents         Int                         @default(0)
+  enabledModules              SchoolModule[]
+  isActive                    Boolean                     @default(true)
+  schools                     School[]
+  previousHistoryEntries      SchoolSubscriptionHistory[] @relation("SubHistoryPrevTier")
+  newHistoryEntries           SchoolSubscriptionHistory[] @relation("SubHistoryNewTier")
+  createdAt                   DateTime                    @default(now())
+  updatedAt                   DateTime                    @updatedAt
 
   @@map("school_subscription_tiers")
 }
@@ -690,52 +691,52 @@ model ClassEnrollment {
 // ============================================================================
 
 model User {
-  id                          String               @id @default(uuid())
-  email                       String               @unique
+  id                          String                @id @default(uuid())
+  email                       String                @unique
   passwordHash                String?
   fullName                    String?
   username                    String?
   avatarUrl                   String?
-  role                        UserRole             @default(STUDENT)
+  role                        UserRole              @default(STUDENT)
   schoolId                    String?
-  school                      School?              @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  school                      School?               @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   classId                     String?
-  schoolClass                 SchoolClass?         @relation(fields: [classId], references: [id], onDelete: SetNull)
+  schoolClass                 SchoolClass?          @relation(fields: [classId], references: [id], onDelete: SetNull)
   studentCode                 String?
   loginId                     String?
-  mustChangePassword          Boolean              @default(false)
-  isSuspended                 Boolean              @default(false)
+  mustChangePassword          Boolean               @default(false)
+  isSuspended                 Boolean               @default(false)
   suspendedAt                 DateTime?
   suspendedById               String?
   suspensionReason            String?
-  isSuperAdminActive          Boolean              @default(true)
+  isSuperAdminActive          Boolean               @default(true)
   superAdminPermissionTier    String?
   invitedBySuperAdminId       String?
   lastLoginAt                 DateTime?
-  plan                        SubscriptionPlanType @default(free)
+  plan                        SubscriptionPlanType  @default(free)
   billingCycle                BillingCycle?
   subscriptionStart           DateTime?
   subscriptionEnd             DateTime?
-  customFreeFeatures          String[]             @default([])
+  customFreeFeatures          String[]              @default([])
   customFreeFeaturesExpiresAt DateTime?
-  streak                      Int                  @default(0)
-  longestStreak               Int                  @default(0)
+  streak                      Int                   @default(0)
+  longestStreak               Int                   @default(0)
   lastCompletedDate           String?
-  courses                     String[]             @default([])
+  courses                     String[]              @default([])
   motivation                  String?
-  xpPoints                    Int                  @default(0)
-  gameHintCredits             Int                  @default(0)
+  xpPoints                    Int                   @default(0)
+  gameHintCredits             Int                   @default(0)
   /// Spark Credits wallet (top-ups). Spent automatically when a daily limit is reached (if autoUseCredits).
-  sparkCredits                Int                  @default(0)
-  autoUseCredits              Boolean              @default(true)
+  sparkCredits                Int                   @default(0)
+  autoUseCredits              Boolean               @default(true)
   creditTransactions          CreditTransaction[]
   trustedDevices              TrustedDevice[]
   focusSessions               FocusSession[]
   studySubjects               StudySubject[]
-  studyPartnersOut            StudyPartner[]       @relation("StudyPartnerFrom")
-  studyPartnersIn             StudyPartner[]       @relation("StudyPartnerTo")
+  studyPartnersOut            StudyPartner[]        @relation("StudyPartnerFrom")
+  studyPartnersIn             StudyPartner[]        @relation("StudyPartnerTo")
   /// Daily focus goal (minutes) for the focus timer.
-  focusDailyGoalMinutes       Int                  @default(60)
+  focusDailyGoalMinutes       Int                   @default(60)
   /// Lagos week (Monday YYYY-MM-DD) in which a streak freeze was last used (paid plans: 1 a week).
   streakFreezeWeek            String?
   examTracks                  ExamTrackEnrollment[]
@@ -744,18 +745,18 @@ model User {
   drillSessions               DrillSession[]
   weeklyStudyReports          WeeklyStudyReport[]
   /// Daily Spark Drill streak (Lagos calendar days).
-  drillStreak                 Int                  @default(0)
-  longestDrillStreak          Int                  @default(0)
+  drillStreak                 Int                   @default(0)
+  longestDrillStreak          Int                   @default(0)
   lastDrillDate               String?
   /// Parent / guardian email for the weekly study report (optional, set by the student).
   reportParentEmail           String?
-  referralCode                String               @unique
+  referralCode                String                @unique
   referredById                String?
-  referredBy                  User?                @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
-  referrals                   User[]               @relation("UserReferrals")
-  notifyInApp                 Boolean              @default(true)
-  notifyPush                  Boolean              @default(true)
-  notifyEmail                 Boolean              @default(true)
+  referredBy                  User?                 @relation("UserReferrals", fields: [referredById], references: [id], onDelete: SetNull)
+  referrals                   User[]                @relation("UserReferrals")
+  notifyInApp                 Boolean               @default(true)
+  notifyPush                  Boolean               @default(true)
+  notifyEmail                 Boolean               @default(true)
 
   refreshTokens                 RefreshToken[]
   authSessions                  AuthSession[]
@@ -846,9 +847,9 @@ model User {
   reviewedAdmissions            AdmissionApplication[]         @relation("AdmissionReviewer")
 
   /// Set when the user deletes their account (personal data is wiped; the row stays for school records).
-  deletedAt              DateTime?
-  supportTickets         SupportTicket[]        @relation("SupportTicketCreator")
-  supportTicketMessages  SupportTicketMessage[]
+  deletedAt             DateTime?
+  supportTickets        SupportTicket[]        @relation("SupportTicketCreator")
+  supportTicketMessages SupportTicketMessage[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1080,14 +1081,14 @@ model ExamTrackEnrollment {
 
 /// Syllabus topics per exam + subject (seeded; shared by everyone).
 model SyllabusTopic {
-  id          String   @id @default(uuid())
-  examCode    String
-  subject     String
-  topic       String
-  orderIndex  Int      @default(0)
+  id         String   @id @default(uuid())
+  examCode   String
+  subject    String
+  topic      String
+  orderIndex Int      @default(0)
   /// Relative importance in the exam (used by the readiness score)
-  weight      Int      @default(1)
-  createdAt   DateTime @default(now())
+  weight     Int      @default(1)
+  createdAt  DateTime @default(now())
 
   @@unique([examCode, subject, topic])
   @@index([examCode, subject])
@@ -1228,25 +1229,25 @@ model TrustedDevice {
 
 /// One focus-timer session (Pomodoro), tied to a subject / plan task. Counts as study time.
 model FocusSession {
-  id               String    @id @default(uuid())
-  userId           String
-  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  subject          String?
-  subjectKey       String?
-  topic            String?
-  studyTaskId      String?
-  plannedMinutes   Int       @default(25)
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject        String?
+  subjectKey     String?
+  topic          String?
+  studyTaskId    String?
+  plannedMinutes Int       @default(25)
   /// Focused seconds actually completed (server-clamped).
-  focusedSeconds   Int       @default(0)
+  focusedSeconds Int       @default(0)
   /// RUNNING | COMPLETED | ABANDONED
-  status           String    @default("RUNNING")
-  deepFocus        Boolean   @default(false)
+  status         String    @default("RUNNING")
+  deepFocus      Boolean   @default(false)
   /// Post-session check (premium): questions + score.
-  checkJson        Json?
-  checkScore       Int?
-  startedAt        DateTime  @default(now())
-  endedAt          DateTime?
-  createdAt        DateTime  @default(now())
+  checkJson      Json?
+  checkScore     Int?
+  startedAt      DateTime  @default(now())
+  endedAt        DateTime?
+  createdAt      DateTime  @default(now())
 
   @@index([userId, startedAt])
   @@map("focus_sessions")
@@ -1270,15 +1271,15 @@ model StudySubject {
 
 /// Study partners: weekly side-by-side comparison (focus time, drills, readiness).
 model StudyPartner {
-  id          String   @id @default(uuid())
-  fromUserId  String
-  fromUser    User     @relation("StudyPartnerFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
-  toUserId    String
-  toUser      User     @relation("StudyPartnerTo", fields: [toUserId], references: [id], onDelete: Cascade)
+  id         String   @id @default(uuid())
+  fromUserId String
+  fromUser   User     @relation("StudyPartnerFrom", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUserId   String
+  toUser     User     @relation("StudyPartnerTo", fields: [toUserId], references: [id], onDelete: Cascade)
   /// PENDING | ACCEPTED
-  status      String   @default("PENDING")
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  status     String   @default("PENDING")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   @@unique([fromUserId, toUserId])
   @@index([toUserId, status])
@@ -1303,15 +1304,15 @@ model DevicePushToken {
 // ============================================================================
 
 model UsageTracking {
-  id         String   @id @default(uuid())
-  userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  actionType String
-  actionDate String
-  count      Int      @default(1)
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  actionType   String
+  actionDate   String
+  count        Int      @default(1)
   /// Spark Credits paid for this use (beyond the daily limit). Refunded if the action is rolled back.
-  creditsSpent Int    @default(0)
-  createdAt  DateTime @default(now())
+  creditsSpent Int      @default(0)
+  createdAt    DateTime @default(now())
 
   @@index([userId, actionType, actionDate])
   @@map("usage_tracking")
@@ -1363,19 +1364,61 @@ model Note {
   @@map("notes")
 }
 
+/// An exam / test paper a teacher builds (usually with AI from their notes) for one subject in one
+/// class. The school admin reviews it; only an APPROVED paper can be printed by the teacher.
+/// Class/subject/session/term names are copied in so a printed paper never changes later.
+model ExamPaper {
+  id             String    @id @default(uuid())
+  schoolId       String
+  userId         String
+  classId        String
+  subjectId      String
+  sessionId      String?
+  termId         String?
+  teacherName    String    @default("")
+  className      String    @default("")
+  subjectName    String    @default("")
+  sessionName    String    @default("")
+  termName       String    @default("")
+  /// e.g. "Second Term Examination", "First CA Test"
+  title          String
+  durationText   String    @default("")
+  instructions   String    @default("") @db.Text
+  difficulty     String    @default("MEDIUM")
+  /// The settings used to generate it (counts, mode, options per question, source names).
+  settingsJson   Json      @default("{}")
+  /// { objectives: { instruction, questions: [{ question, options[], answer }] },
+  ///   theory: { instruction, answerCount, questions: [{ question, marks, guide }] } }
+  sectionsJson   Json      @default("{}")
+  /// DRAFT | PENDING_REVIEW | CHANGES_REQUESTED | APPROVED
+  status         String    @default("DRAFT")
+  reviewNote     String?   @db.Text
+  reviewedById   String?
+  reviewedByName String?
+  reviewedAt     DateTime?
+  submittedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([schoolId, status])
+  @@index([userId])
+  @@index([schoolId, classId, subjectId])
+  @@map("exam_papers")
+}
+
 model TeacherSchemeOfWork {
-  id         String        @id @default(uuid())
-  userId     String
-  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  schoolId   String?
-  subjectId  String
-  subject    SchoolSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
-  termLabel  String        @default("First Term")
-  title      String
-  weeksJson  Json          @default("[]")
-  rawText    String?       @db.Text
-  createdAt  DateTime      @default(now())
-  updatedAt  DateTime      @updatedAt
+  id        String        @id @default(uuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  schoolId  String?
+  subjectId String
+  subject   SchoolSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  termLabel String        @default("First Term")
+  title     String
+  weeksJson Json          @default("[]")
+  rawText   String?       @db.Text
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
 
   @@index([userId])
   @@index([subjectId])
@@ -3220,13 +3263,13 @@ model SchoolAdCampaign {
 }
 
 model AdmissionApplication {
-  id                      String                     @id @default(uuid())
-  applicationNumber       String                     @unique
-  schoolId                String
-  school                  School                     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
-  applicantUserId         String?
-  applicantUser           User?                      @relation("UserAdmissionApplications", fields: [applicantUserId], references: [id], onDelete: SetNull)
-  sourceAdId              String?
+  id                        String                     @id @default(uuid())
+  applicationNumber         String                     @unique
+  schoolId                  String
+  school                    School                     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  applicantUserId           String?
+  applicantUser             User?                      @relation("UserAdmissionApplications", fields: [applicantUserId], references: [id], onDelete: SetNull)
+  sourceAdId                String?
   applicantFullName         String
   applicantEmail            String
   applicantPhone            String
@@ -3247,14 +3290,14 @@ model AdmissionApplication {
   guardianPhone             String?
   guardianEmail             String?
   statementOfInterest       String?                    @db.Text
-  documentUrls            String[]                   @default([])
-  status                  AdmissionApplicationStatus @default(SUBMITTED)
-  adminDecisionNotes      String?                    @db.Text
-  reviewedById            String?
-  reviewedBy              User?                      @relation("AdmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
-  reviewedAt              DateTime?
-  createdAt               DateTime                   @default(now())
-  updatedAt               DateTime                   @updatedAt
+  documentUrls              String[]                   @default([])
+  status                    AdmissionApplicationStatus @default(SUBMITTED)
+  adminDecisionNotes        String?                    @db.Text
+  reviewedById              String?
+  reviewedBy                User?                      @relation("AdmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt                DateTime?
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
 
   @@index([schoolId, status, createdAt])
   @@index([applicantUserId])
@@ -3290,24 +3333,24 @@ enum SupportTicketStatus {
 }
 
 model SupportTicket {
-  id          String               @id @default(uuid())
+  id          String                 @id @default(uuid())
   /// Short human reference, e.g. SUP-7K2QX.
-  reference   String               @unique
+  reference   String                 @unique
   channel     SupportTicketChannel
-  status      SupportTicketStatus  @default(OPEN)
+  status      SupportTicketStatus    @default(OPEN)
   title       String
   description String
-  imageUrls   String[]             @default([])
+  imageUrls   String[]               @default([])
   createdById String
-  createdBy   User                 @relation("SupportTicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy   User                   @relation("SupportTicketCreator", fields: [createdById], references: [id], onDelete: Cascade)
   schoolId    String?
-  school      School?              @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  school      School?                @relation(fields: [schoolId], references: [id], onDelete: SetNull)
   /// Role of the creator when the ticket was opened.
   creatorRole String
   messages    SupportTicketMessage[]
   resolvedAt  DateTime?
-  createdAt   DateTime             @default(now())
-  updatedAt   DateTime             @updatedAt
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
 
   @@index([channel, status])
   @@index([schoolId, status])
@@ -3316,16 +3359,16 @@ model SupportTicket {
 }
 
 model SupportTicketMessage {
-  id        String        @id @default(uuid())
-  ticketId  String
-  ticket    SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  authorId  String
-  author    User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  id           String        @id @default(uuid())
+  ticketId     String
+  ticket       SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId     String
+  author       User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
   /// True when written by the side handling the ticket (school admin or super admin).
-  isStaffReply Boolean    @default(false)
-  body      String
-  imageUrls String[]      @default([])
-  createdAt DateTime      @default(now())
+  isStaffReply Boolean       @default(false)
+  body         String
+  imageUrls    String[]      @default([])
+  createdAt    DateTime      @default(now())
 
   @@index([ticketId])
   @@map("support_ticket_messages")
