@@ -38,6 +38,7 @@ import {
 import type { OnboardInstitutionDto } from './services/super-admin-institutions.service.js';
 import { SuperAdminSubscriptionsService } from './services/super-admin-subscriptions.service.js';
 import { OpportunitiesResearchService } from './services/opportunities-research.service.js';
+import { OpportunityScheduleService } from './services/opportunity-schedule.service.js';
 import { OpportunityPasteService } from './services/opportunity-paste.service.js';
 import { BooksAiResearchService } from './services/books-ai-research.service.js';
 import { SuperAdminCommerceTrustService } from './services/super-admin-commerce-trust.service.js';
@@ -58,6 +59,7 @@ export class SuperAdminController {
     private readonly booksResearch: BooksAiResearchService,
     private readonly commerceTrust: SuperAdminCommerceTrustService,
     private readonly commsPortals: SuperAdminCommsPortalsService,
+    private readonly opportunitySchedule: OpportunityScheduleService,
     private readonly announcements: SuperAdminAnnouncementsService,
     private readonly settings: SuperAdminSettingsService,
     private readonly adminJobs: AdminJobsService,
@@ -805,7 +807,7 @@ export class SuperAdminController {
   }
 
   @Post('opportunities')
-  createManualOpportunity(
+  async createManualOpportunity(
     @UserId() actorId: string,
     @Body()
     dto: {
@@ -830,9 +832,59 @@ export class SuperAdminController {
       targetSchoolIds?: string[];
       publishImmediately?: boolean;
       notifyUsers?: boolean;
+      /** "AUTO" = next free posting time, or an ISO time. Saves the post to the schedule. */
+      scheduleAt?: string;
     },
   ) {
+    if (dto.scheduleAt) {
+      const created = await this.commsPortals.createManualOpportunity(actorId, {
+        ...dto,
+        publishImmediately: false,
+      });
+      const scheduled = await this.opportunitySchedule.schedule(created.item.id, actorId, {
+        at: dto.scheduleAt,
+        notifyUsers: dto.notifyUsers !== false,
+      });
+      return { success: true, item: scheduled.item, scheduledFor: scheduled.scheduledFor };
+    }
     return this.commsPortals.createManualOpportunity(actorId, dto);
+  }
+
+  /** Posting times for scheduled posts (Nigeria time). */
+  @Get('opportunities/schedule-settings')
+  getPostScheduleSettings() {
+    return this.opportunitySchedule.getSettings();
+  }
+
+  @Patch('opportunities/schedule-settings')
+  updatePostScheduleSettings(
+    @UserId() actorId: string,
+    @Body() dto: { slots?: string[]; perSlot?: number },
+  ) {
+    return this.opportunitySchedule.updateSettings(actorId, dto || {});
+  }
+
+  /** Put several queued posts into the next free posting times, in order. */
+  @Post('opportunities/schedule-many')
+  scheduleManyOpportunities(
+    @UserId() actorId: string,
+    @Body() dto: { ids: string[]; notifyUsers?: boolean },
+  ) {
+    return this.opportunitySchedule.scheduleMany(dto?.ids || [], actorId, dto?.notifyUsers);
+  }
+
+  @Post('opportunities/:id/schedule')
+  scheduleOpportunity(
+    @Param('id') id: string,
+    @UserId() actorId: string,
+    @Body() dto: { at?: string; notifyUsers?: boolean },
+  ) {
+    return this.opportunitySchedule.schedule(id, actorId, dto || {});
+  }
+
+  @Post('opportunities/:id/unschedule')
+  unscheduleOpportunity(@Param('id') id: string, @UserId() actorId: string) {
+    return this.opportunitySchedule.unschedule(id, actorId);
   }
 
   /** Upload an image or document to attach to a post (max 15 MB). */

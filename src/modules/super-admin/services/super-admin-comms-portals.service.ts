@@ -45,7 +45,14 @@ export class SuperAdminCommsPortalsService {
     const skip = (page - 1) * limit;
 
     const where: any = {};
-    if (query.status && query.status !== 'ALL') where.status = query.status;
+    if (query.status === 'SCHEDULED') {
+      where.status = OpportunityStatus.PENDING_REVIEW;
+      where.scheduledFor = { not: null };
+    } else if (query.status && query.status !== 'ALL') {
+      where.status = query.status;
+      // The review queue doesn't show posts that are already scheduled.
+      if (query.status === OpportunityStatus.PENDING_REVIEW) where.scheduledFor = null;
+    }
     if (query.category && query.category !== 'ALL') where.category = query.category;
     if (query.targetScope && query.targetScope !== 'ALL_FILTER') {
       where.targetScope = query.targetScope;
@@ -60,13 +67,16 @@ export class SuperAdminCommsPortalsService {
       ];
     }
 
-    const [total, items, counts] = await Promise.all([
+    const [total, items, counts, scheduledCount] = await Promise.all([
       this.prisma.curatedOpportunity.count({ where }),
       this.prisma.curatedOpportunity.findMany({
         where,
         skip,
         take: limit,
-        orderBy: [{ isPinned: 'desc' }, { createdAt: 'desc' }],
+        orderBy:
+          query.status === 'SCHEDULED'
+            ? [{ scheduledFor: 'asc' }]
+            : [{ isPinned: 'desc' }, { createdAt: 'desc' }],
         include: {
           reviewedBy: { select: { id: true, fullName: true, email: true, avatarUrl: true } },
         },
@@ -74,6 +84,9 @@ export class SuperAdminCommsPortalsService {
       this.prisma.curatedOpportunity.groupBy({
         by: ['status'],
         _count: { id: true },
+      }),
+      this.prisma.curatedOpportunity.count({
+        where: { status: OpportunityStatus.PENDING_REVIEW, scheduledFor: { not: null } },
       }),
     ]);
 
@@ -86,6 +99,8 @@ export class SuperAdminCommsPortalsService {
     for (const c of counts) {
       statusCounts[c.status] = c._count.id;
     }
+    statusCounts.SCHEDULED = scheduledCount;
+    statusCounts.PENDING_REVIEW = Math.max(0, statusCounts.PENDING_REVIEW - scheduledCount);
 
     return {
       success: true,
@@ -339,10 +354,11 @@ export class SuperAdminCommsPortalsService {
         targetSchoolIds: dto.targetSchoolIds ?? existing.targetSchoolIds,
         isPinned:
           dto.isPinned !== undefined ? Boolean(dto.isPinned) : existing.isPinned,
-        reviewedById: actorId,
+        reviewedById: actorId || null,
         reviewedAt: new Date(),
         publishedAt: new Date(),
         rejectionReason: null,
+        scheduledFor: null,
       },
     });
 
@@ -377,6 +393,7 @@ export class SuperAdminCommsPortalsService {
         reviewedById: actorId,
         reviewedAt: new Date(),
         rejectionReason: reason?.trim() || 'Rejected during SuperAdmin review.',
+        scheduledFor: null,
       },
     });
 
@@ -395,7 +412,7 @@ export class SuperAdminCommsPortalsService {
   async archiveOpportunity(id: string, actorId: string) {
     const updated = await this.prisma.curatedOpportunity.update({
       where: { id },
-      data: { status: OpportunityStatus.ARCHIVED },
+      data: { status: OpportunityStatus.ARCHIVED, scheduledFor: null },
     });
 
     void this.auditLog.record({

@@ -252,6 +252,9 @@ model PlatformConfig {
   welcomeMessageAudience              String   @default("INDEPENDENT")
   welcomeMessageChannels              String[] @default(["IN_APP", "PUSH"])
   welcomeMessageOpenTarget            String   @default("NOTIFICATIONS")
+  /// Posting times for scheduled opportunity posts, "HH:mm" in Nigeria time.
+  postScheduleSlots                   String[] @default(["08:00", "12:00", "18:00"])
+  postSchedulePerSlot                 Int      @default(1)
   geminiApiKeyOverride                String?
   aiResearchSourcesJson               Json?
   aiBookSourcesJson                   Json?
@@ -3075,6 +3078,11 @@ model CuratedOpportunity {
   reviewedBy          User?                  @relation("OpportunityReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
   reviewedAt          DateTime?
   publishedAt         DateTime?
+  /// Set while a post waits in the schedule (status stays PENDING_REVIEW); the publisher job
+  /// approves it at this time and clears the field.
+  scheduledFor        DateTime?
+  scheduledNotify     Boolean                @default(true)
+  scheduledById       String?
   rejectionReason     String?
   viewsCount          Int                    @default(0)
   applyClicksCount    Int                    @default(0)
@@ -3083,6 +3091,7 @@ model CuratedOpportunity {
 
   @@index([status, category, publishedAt])
   @@index([targetScope])
+  @@index([scheduledFor])
   @@map("curated_opportunities")
 }
 
