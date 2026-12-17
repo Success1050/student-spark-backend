@@ -514,15 +514,19 @@ export class LiveRankingsService {
     // Teacher assigned classes, subjects & parent department
     const teacherAssignedClassIds = new Set<string>();
     const teacherAssignedSubjectIds = new Set<string>();
-    // Classes where the teacher is the class/form teacher (shown first, default selection).
+    // How the teacher relates to each class (same meaning as schools.service resolveRoleLabel):
+    // - form class: SchoolClass.formTeacherId === teacher (pastoral)
+    // - class teacher: class is in teacherProfile.assignedClasses
+    // - full class: class teacher AND handlesAllSubjects (grades every subject there)
     const teacherFormClassIds = new Set<string>();
+    const teacherClassTeacherIds = new Set<string>();
     let teacherDepartmentId: string | null =
       user.teacherProfile?.departmentId || null;
 
     if (effectiveRole === 'TEACHER') {
       user.teacherProfile?.assignedClasses.forEach((c) => {
         teacherAssignedClassIds.add(c.id);
-        teacherFormClassIds.add(c.id);
+        teacherClassTeacherIds.add(c.id);
         if (!teacherDepartmentId && c.departmentId) {
           teacherDepartmentId = c.departmentId;
         }
@@ -629,7 +633,19 @@ export class LiveRankingsService {
         classStudentCounts.set(r.classId, (classStudentCounts.get(r.classId) || 0) + 1);
       }
     }
-    // Teacher's classes in display order: form classes first, then classes with students.
+    const teacherHandlesAll = Boolean(user.teacherProfile?.handlesAllSubjects);
+    const teacherClassRole = (classId: string) => {
+      const isForm = teacherFormClassIds.has(classId);
+      const isClassTeacher = teacherClassTeacherIds.has(classId);
+      const isFull = teacherHandlesAll && isClassTeacher;
+      if (dataset.isTertiary) return { rank: 4, label: 'Course Lecturer', isForm, isFull };
+      if (isForm && isFull) return { rank: 0, label: 'Form & Full-Class Teacher', isForm, isFull };
+      if (isFull) return { rank: 1, label: 'Class Teacher (All Subjects)', isForm, isFull };
+      if (isForm) return { rank: 2, label: 'Form Teacher', isForm, isFull };
+      if (isClassTeacher) return { rank: 3, label: 'Class Teacher', isForm, isFull };
+      return { rank: 4, label: 'Subject Teacher', isForm, isFull };
+    };
+    // Teacher's classes in display order: full-class/form classes first, then classes with students.
     const teacherClassOrder = dataset.classesMeta
       .filter((c) =>
         dataset.isTertiary
@@ -638,9 +654,9 @@ export class LiveRankingsService {
       )
       .map((c, idx) => ({ c, idx }))
       .sort((a, b) => {
-        const fa = teacherFormClassIds.has(a.c.id) ? 0 : 1;
-        const fb = teacherFormClassIds.has(b.c.id) ? 0 : 1;
-        if (fa !== fb) return fa - fb;
+        const ra = teacherClassRole(a.c.id).rank;
+        const rb = teacherClassRole(b.c.id).rank;
+        if (ra !== rb) return ra - rb;
         const ea = (classStudentCounts.get(a.c.id) || 0) > 0 ? 0 : 1;
         const eb = (classStudentCounts.get(b.c.id) || 0) > 0 ? 0 : 1;
         if (ea !== eb) return ea - eb;
@@ -1041,7 +1057,9 @@ export class LiveRankingsService {
               departmentName: c.departmentName,
               combinedKey: c.cohort.combinedKey,
               studentCount: classStudentCounts.get(c.id) || 0,
-              isFormClass: teacherFormClassIds.has(c.id),
+              isFormClass: teacherClassRole(c.id).isForm,
+              isFullClass: teacherClassRole(c.id).isFull,
+              roleLabel: teacherClassRole(c.id).label,
             }))
         : dataset.classesMeta.map((c) => ({
             id: c.id,
