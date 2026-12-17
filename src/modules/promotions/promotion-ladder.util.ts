@@ -15,7 +15,13 @@ export interface ClassProgressionInfo {
   nextLevelCode: string | null;
   isGraduatingClass: boolean;
   armSuffix: string;
-  stageLabel: string;
+  stageLabel: string; // Human-readable (may differ at boundary years, e.g. "Junior Secondary → SSS")
+  /**
+   * Stable curriculum-stage identifier used for same-stage detection
+   * (CRECHE | NURSERY | KG | PRIMARY | JSS | SSS | ND | HND | NCE | TERTIARY:<programme> | CUSTOM).
+   * Never compare stageLabel for logic: boundary years carry different labels.
+   */
+  stageKey: string;
 }
 
 export interface SimpleSchoolClass {
@@ -55,6 +61,8 @@ export function resolveClassProgression(
     const num = parseInt(tertiaryLevelMatch[2], 10);
     const unitRaw = tertiaryLevelMatch[3];
     const suffix = tertiaryLevelMatch[4].trim();
+    // Programme/department prefix (e.g. "EEE") keeps 100L -> 200L within the same stage
+    const tertiaryStageKey = `TERTIARY:${prefix.replace(/\s+/g, ' ').toUpperCase()}`;
     const maxLevel = schoolHas600L ? 600 : schoolHas500L ? 500 : 400;
     const rank = 30 + num / 100; // 31..36
 
@@ -66,6 +74,7 @@ export function resolveClassProgression(
         isGraduatingClass: true,
         armSuffix: suffix,
         stageLabel: 'Final Year (Graduating)',
+        stageKey: tertiaryStageKey,
       };
     }
 
@@ -85,6 +94,7 @@ export function resolveClassProgression(
       isGraduatingClass: false,
       armSuffix: suffix,
       stageLabel: `${num} Level`,
+      stageKey: tertiaryStageKey,
     };
   }
 
@@ -95,6 +105,8 @@ export function resolveClassProgression(
     const prog = diplomaMatch[2].toUpperCase();
     const num = parseInt(diplomaMatch[3], 10);
     const suffix = diplomaMatch[4].trim();
+    // OND and ND are the same programme; HND/NCE are distinct curricula
+    const diplomaStageKey = `${prog === 'OND' ? 'ND' : prog}:${prefix.replace(/\s+/g, ' ').toUpperCase()}`;
 
     if (prog === 'ND' || prog === 'OND') {
       if (num === 1) {
@@ -105,6 +117,7 @@ export function resolveClassProgression(
           isGraduatingClass: false,
           armSuffix: suffix,
           stageLabel: `${prog} 1`,
+          stageKey: diplomaStageKey,
         };
       }
       if (schoolHasHnd) {
@@ -115,6 +128,7 @@ export function resolveClassProgression(
           isGraduatingClass: false,
           armSuffix: suffix,
           stageLabel: `${prog} 2`,
+          stageKey: diplomaStageKey,
         };
       }
       return {
@@ -124,6 +138,7 @@ export function resolveClassProgression(
         isGraduatingClass: true,
         armSuffix: suffix,
         stageLabel: `${prog} 2 (Graduating)`,
+        stageKey: diplomaStageKey,
       };
     }
 
@@ -136,6 +151,7 @@ export function resolveClassProgression(
           isGraduatingClass: false,
           armSuffix: suffix,
           stageLabel: 'HND 1',
+          stageKey: diplomaStageKey,
         };
       }
       return {
@@ -145,6 +161,7 @@ export function resolveClassProgression(
         isGraduatingClass: true,
         armSuffix: suffix,
         stageLabel: 'HND 2 (Graduating)',
+        stageKey: diplomaStageKey,
       };
     }
 
@@ -157,6 +174,7 @@ export function resolveClassProgression(
           isGraduatingClass: false,
           armSuffix: suffix,
           stageLabel: `NCE ${num}`,
+          stageKey: diplomaStageKey,
         };
       }
       return {
@@ -166,6 +184,7 @@ export function resolveClassProgression(
         isGraduatingClass: true,
         armSuffix: suffix,
         stageLabel: 'NCE 3 (Graduating)',
+        stageKey: diplomaStageKey,
       };
     }
   }
@@ -185,6 +204,7 @@ export function resolveClassProgression(
         isGraduatingClass: true,
         armSuffix: arm.trim(),
         stageLabel: 'Senior Secondary (Graduating)',
+        stageKey: 'SSS',
       };
     }
     return {
@@ -194,6 +214,7 @@ export function resolveClassProgression(
       isGraduatingClass: false,
       armSuffix: arm.trim(),
       stageLabel: 'Senior Secondary',
+      stageKey: 'SSS',
     };
   }
 
@@ -212,6 +233,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Junior Secondary',
+        stageKey: 'JSS',
       };
     }
     if (schoolHasSss) {
@@ -222,6 +244,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Junior Secondary → SSS',
+        stageKey: 'JSS',
       };
     }
     return {
@@ -231,6 +254,7 @@ export function resolveClassProgression(
       isGraduatingClass: true,
       armSuffix: arm.trim(),
       stageLabel: 'JSS 3 (Graduating)',
+      stageKey: 'JSS',
     };
   }
 
@@ -250,6 +274,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Primary',
+        stageKey: 'PRIMARY',
       };
     }
     if (schoolHasJss) {
@@ -260,6 +285,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Primary → JSS',
+        stageKey: 'PRIMARY',
       };
     }
     return {
@@ -269,6 +295,7 @@ export function resolveClassProgression(
       isGraduatingClass: true,
       armSuffix: arm.trim(),
       stageLabel: 'Primary 6 (Graduating)',
+      stageKey: 'PRIMARY',
     };
   }
 
@@ -287,6 +314,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Kindergarten',
+        stageKey: 'KG',
       };
     }
     return {
@@ -296,6 +324,7 @@ export function resolveClassProgression(
       isGraduatingClass: false,
       armSuffix: arm.trim(),
       stageLabel: 'Kindergarten → Primary',
+      stageKey: 'KG',
     };
   }
 
@@ -314,6 +343,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Nursery',
+        stageKey: 'NURSERY',
       };
     }
     if (num === 2 && hasNur3) {
@@ -324,6 +354,7 @@ export function resolveClassProgression(
         isGraduatingClass: false,
         armSuffix: arm.trim(),
         stageLabel: 'Nursery',
+        stageKey: 'NURSERY',
       };
     }
     const nextTarget = schoolHasKg ? `KG 1${arm}` : `Primary 1${arm}`;
@@ -334,6 +365,7 @@ export function resolveClassProgression(
       isGraduatingClass: false,
       armSuffix: arm.trim(),
       stageLabel: 'Nursery → Next Stage',
+      stageKey: 'NURSERY',
     };
   }
 
@@ -346,6 +378,7 @@ export function resolveClassProgression(
       isGraduatingClass: false,
       armSuffix: '',
       stageLabel: 'Early Years',
+      stageKey: 'CRECHE',
     };
   }
 
@@ -357,6 +390,7 @@ export function resolveClassProgression(
     isGraduatingClass: false,
     armSuffix: '',
     stageLabel: 'Custom Class',
+    stageKey: 'CUSTOM',
   };
 }
 

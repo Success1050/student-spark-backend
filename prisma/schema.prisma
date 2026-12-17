@@ -2135,6 +2135,14 @@ model SchoolBulkImportJob {
   failedRowsJson Json?
   slipsJson      Json?
   parentJobId    String?
+  /// processedRows value at the last full save of slipsJson/failedRowsJson; resume starts here.
+  checkpointRows Int       @default(0)
+  /// Import options (resolved class/department mappings: normalized name -> id).
+  optionsJson    Json?
+  /// Set each time failed rows are taken for a retry (compare-and-set guard against double retries).
+  retriedAt      DateTime?
+  /// The latest retry job created from this job's failed rows.
+  retryJobId     String?
   errorMessage   String?
   startedAt      DateTime?
   finishedAt     DateTime?
@@ -2144,6 +2152,7 @@ model SchoolBulkImportJob {
   @@index([schoolId, createdAt])
   @@index([actorId, createdAt])
   @@index([status, updatedAt])
+  @@index([finishedAt])
   @@map("school_bulk_import_jobs")
 }
 

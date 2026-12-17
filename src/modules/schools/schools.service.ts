@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -76,6 +77,56 @@ const DEFAULT_TERMINOLOGY: Record<string, InstitutionTerminology> = {
     degreeOrCertificateLabel: 'Certificate',
   },
 };
+
+/** Normalized class / department key used by imports ("JSS 1-A" -> "JSS1A"). */
+export const normalizeImportKey = (val: string) => (val || '').replace(/[\s\-_]+/g, '').toUpperCase();
+
+/** Reported row number: the spreadsheet row the client sent (sourceRow), else the 1-based position. */
+export function importRowNumber(row: { sourceRow?: unknown } | null | undefined, index: number): number {
+  const n = Number(row?.sourceRow);
+  return Number.isInteger(n) && n > 0 ? n : index + 1;
+}
+
+/** Client mappings resolved to normalized name -> id (null = no mappings sent). */
+export interface StudentImportResolvedMappings {
+  classMappings: Record<string, string> | null;
+  departmentMappings: Record<string, string> | null;
+}
+
+export interface StudentImportContext {
+  deptMap: Map<string, string>;
+  classMap: Map<string, string>;
+  classMappings: Record<string, string> | null;
+  departmentMappings: Record<string, string> | null;
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** 0..1 similarity of two normalized names: normalized Levenshtein, or shared prefix + same digits. */
+export function importNameSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  const lev = 1 - levenshtein(a, b) / Math.max(a.length, b.length);
+  const digitsA = a.replace(/\D/g, '');
+  const digitsB = b.replace(/\D/g, '');
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  const prefixDigit =
+    digitsA && digitsA === digitsB && prefix >= 2 ? 0.5 + (0.5 * prefix) / Math.min(a.length, b.length) : 0;
+  return Math.max(lev, prefixDigit);
+}
 
 @Injectable()
 export class SchoolsService {
@@ -1994,7 +2045,7 @@ export class SchoolsService {
     const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
-    let user = await this.prisma.user.findUnique({ where: { email: staffEmail } });
+    const user = await this.prisma.user.findUnique({ where: { email: staffEmail } });
     // One email = one role per school. The same email may be used in OTHER schools (new membership).
     const existingStaffTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, staffEmail) : null;
     if (user && assignedRole !== 'SCHOOL_FINANCE' && assignedRole !== 'SCHOOL_ADMIN') {
@@ -2009,47 +2060,6 @@ export class SchoolsService {
       }
     }
     const isExistingAccount = Boolean(user) && !existingStaffTenant?.schoolManaged;
-    if (user && existingStaffTenant?.schoolManaged) {
-      user = await this.prisma.user.update({
-        where: { id: user.id },
-        data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
-      });
-      await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
-      await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
-    }
-    if (!user) {
-      user = await this.prisma.user.create({
-        data: {
-          email: staffEmail,
-          fullName: dto.fullName.trim(),
-          passwordHash,
-          role: assignedRole,
-          schoolId,
-          loginId: cleanStaffId,
-          mustChangePassword: true,
-          referralCode: `STF-${Math.floor(100000 + Math.random() * 900000)}`,
-        },
-      });
-    } else if (!existingStaffTenant?.hasOtherSchools) {
-      // Independent learner joining their first school: this school becomes their home.
-      user = await this.prisma.user.update({
-        where: { id: user.id },
-        data: { role: assignedRole, schoolId, loginId: cleanStaffId },
-      });
-    }
-    // Existing accounts in other schools keep their details and password; they just gain this school.
-
-    const membership = await this.prisma.membership.create({
-      data: {
-        userId: user.id,
-        schoolId,
-        role: assignedRole,
-        loginId: cleanStaffId,
-        mustChangePassword: !isExistingAccount,
-        isDefault: !existingStaffTenant?.hasOtherSchools,
-        status: 'ACTIVE',
-      },
-    });
 
     let parsedYears: number | null = null;
     if (dto.yearsOfExperience !== undefined && dto.yearsOfExperience !== null && dto.yearsOfExperience !== '') {
@@ -2094,57 +2104,109 @@ export class SchoolsService {
       ]),
     );
 
-    const teacherProfile = await this.prisma.teacherProfile.create({
-      data: {
-        userId: user.id,
-        schoolId,
-        staffId: cleanStaffId,
-        title: dto.title?.trim() || defaultEducatorTitle,
-        departmentId: dto.departmentId || null,
-        specialization: dto.specialization?.trim() || null,
-        educationLevel: dto.educationLevel?.trim() || null,
-        qualificationDetails: dto.qualificationDetails?.trim() || null,
-        phoneNumber: dto.phoneNumber?.trim() || null,
-        gender: dto.gender?.trim() || null,
-        address: dto.address?.trim() || null,
-        employmentType: dto.employmentType?.trim() || null,
-        yearsOfExperience: parsedYears,
-        dateHired: parsedDateHired,
-        handlesAllSubjects: effectiveHandlesAll,
-        assignedClasses: cleanClassIds.length
-          ? { connect: cleanClassIds.map((id) => ({ id })) }
-          : undefined,
-        assignedSubjects: dto.assignedSubjectIds?.length
-          ? { connect: dto.assignedSubjectIds.map((id) => ({ id })) }
-          : undefined,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            fullName: true,
-            email: true,
-            role: true,
-            avatarUrl: true,
-            loginId: true,
-            createdAt: true,
+    const existingUser = user;
+    // User + membership + profile in one transaction, so a failure part-way can't leave an orphan
+    // account that takes a seat and makes a retry fail with "ID already registered".
+    const { teacherProfile, userId: staffUserId } = await this.prisma.$transaction(async (tx) => {
+      let txUser = existingUser;
+      if (txUser && existingStaffTenant?.schoolManaged) {
+        txUser = await tx.user.update({
+          where: { id: txUser.id },
+          data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
+        });
+      }
+      if (!txUser) {
+        txUser = await tx.user.create({
+          data: {
+            email: staffEmail,
+            fullName: dto.fullName.trim(),
+            passwordHash,
+            role: assignedRole,
+            schoolId,
+            loginId: cleanStaffId,
+            mustChangePassword: true,
+            referralCode: `STF-${Math.floor(100000 + Math.random() * 900000)}`,
+          },
+        });
+      } else if (!existingStaffTenant?.hasOtherSchools) {
+        // Independent learner joining their first school: this school becomes their home.
+        txUser = await tx.user.update({
+          where: { id: txUser.id },
+          data: { role: assignedRole, schoolId, loginId: cleanStaffId },
+        });
+      }
+      // Existing accounts in other schools keep their details and password; they just gain this school.
+
+      await tx.membership.create({
+        data: {
+          userId: txUser.id,
+          schoolId,
+          role: assignedRole,
+          loginId: cleanStaffId,
+          mustChangePassword: !isExistingAccount,
+          isDefault: !existingStaffTenant?.hasOtherSchools,
+          status: 'ACTIVE',
+        },
+      });
+
+      const createdProfile = await tx.teacherProfile.create({
+        data: {
+          userId: txUser.id,
+          schoolId,
+          staffId: cleanStaffId,
+          title: dto.title?.trim() || defaultEducatorTitle,
+          departmentId: dto.departmentId || null,
+          specialization: dto.specialization?.trim() || null,
+          educationLevel: dto.educationLevel?.trim() || null,
+          qualificationDetails: dto.qualificationDetails?.trim() || null,
+          phoneNumber: dto.phoneNumber?.trim() || null,
+          gender: dto.gender?.trim() || null,
+          address: dto.address?.trim() || null,
+          employmentType: dto.employmentType?.trim() || null,
+          yearsOfExperience: parsedYears,
+          dateHired: parsedDateHired,
+          handlesAllSubjects: effectiveHandlesAll,
+          assignedClasses: cleanClassIds.length
+            ? { connect: cleanClassIds.map((id) => ({ id })) }
+            : undefined,
+          assignedSubjects: dto.assignedSubjectIds?.length
+            ? { connect: dto.assignedSubjectIds.map((id) => ({ id })) }
+            : undefined,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              role: true,
+              avatarUrl: true,
+              loginId: true,
+              createdAt: true,
+            },
+          },
+          department: { include: { unit: true } },
+          assignedClasses: {
+            include: {
+              department: true,
+              _count: { select: { studentProfiles: true, subjects: true } },
+            },
+          },
+          assignedSubjects: {
+            include: { schoolClass: true, department: true },
           },
         },
-        department: { include: { unit: true } },
-        assignedClasses: {
-          include: {
-            department: true,
-            _count: { select: { studentProfiles: true, subjects: true } },
-          },
-        },
-        assignedSubjects: {
-          include: { schoolClass: true, department: true },
-        },
-      },
+      });
+      return { teacherProfile: createdProfile, userId: txUser.id };
     });
+    if (existingUser && existingStaffTenant?.schoolManaged) {
+      // Password was reset above: sign the old sessions out.
+      await this.prisma.refreshToken.deleteMany({ where: { userId: existingUser.id } }).catch(() => undefined);
+      await this.sessions.revokeAll(existingUser.id, 'RESET').catch(() => undefined);
+    }
 
     const formClasses = effectiveFormClassIds.length
-      ? await this.syncFormTeacherClasses(schoolId, user.id, effectiveFormClassIds)
+      ? await this.syncFormTeacherClasses(schoolId, staffUserId, effectiveFormClassIds)
       : [];
 
     await this.syncTeacherClassHistory(
@@ -2562,7 +2624,7 @@ export class SchoolsService {
     const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
-    let user = await this.prisma.user.findUnique({ where: { email: studentEmail } });
+    const user = await this.prisma.user.findUnique({ where: { email: studentEmail } });
     // One email = one role per school. The same email may be used in OTHER schools (new membership).
     const existingStudentTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, studentEmail) : null;
     if (user) {
@@ -2577,70 +2639,81 @@ export class SchoolsService {
       }
     }
     const isExistingAccount = Boolean(user) && !existingStudentTenant?.schoolManaged;
-    if (user && existingStudentTenant?.schoolManaged) {
-      user = await this.prisma.user.update({
-        where: { id: user.id },
-        data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
-      });
-      await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
-      await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
-    }
-    if (!user) {
-      user = await this.prisma.user.create({
+    const parentLinkCode = await this.newParentLinkCode();
+    const studentAge = this.normalizeStudentAge(dto.age);
+    const existingUser = user;
+    // User + membership + profile in one transaction, so a failure part-way can't leave an orphan
+    // account that takes a seat and makes a retry fail with "ID already in use".
+    const studentProfile = await this.prisma.$transaction(async (tx) => {
+      let txUser = existingUser;
+      if (txUser && existingStudentTenant?.schoolManaged) {
+        txUser = await tx.user.update({
+          where: { id: txUser.id },
+          data: { passwordHash, mustChangePassword: true, fullName: dto.fullName.trim() },
+        });
+      }
+      if (!txUser) {
+        txUser = await tx.user.create({
+          data: {
+            email: studentEmail,
+            fullName: dto.fullName.trim(),
+            passwordHash,
+            role: 'STUDENT',
+            schoolId,
+            classId: dto.classId || null,
+            loginId: cleanMatric,
+            mustChangePassword: true,
+            referralCode: `STU-${Math.floor(100000 + Math.random() * 900000)}`,
+          },
+        });
+      } else if (!existingStudentTenant?.hasOtherSchools) {
+        // Independent learner joining their first school: this school becomes their home.
+        txUser = await tx.user.update({
+          where: { id: txUser.id },
+          data: { role: 'STUDENT', schoolId, classId: dto.classId || null, loginId: cleanMatric },
+        });
+      }
+      // Existing accounts in other schools keep their details and password; they just gain this school.
+
+      await tx.membership.create({
         data: {
-          email: studentEmail,
-          fullName: dto.fullName.trim(),
-          passwordHash,
-          role: 'STUDENT',
+          userId: txUser.id,
           schoolId,
-          classId: dto.classId || null,
+          role: 'STUDENT',
           loginId: cleanMatric,
-          mustChangePassword: true,
-          referralCode: `STU-${Math.floor(100000 + Math.random() * 900000)}`,
+          mustChangePassword: !isExistingAccount,
+          isDefault: !existingStudentTenant?.hasOtherSchools,
+          status: 'ACTIVE',
         },
       });
-    } else if (!existingStudentTenant?.hasOtherSchools) {
-      // Independent learner joining their first school: this school becomes their home.
-      user = await this.prisma.user.update({
-        where: { id: user.id },
-        data: { role: 'STUDENT', schoolId, classId: dto.classId || null, loginId: cleanMatric },
+
+      return tx.studentProfile.create({
+        data: {
+          userId: txUser.id,
+          schoolId,
+          matricOrAdmissionNo: cleanMatric,
+          departmentId: resolvedDepartmentId,
+          classId: dto.classId || null,
+          level: resolvedLevel,
+          age: studentAge,
+          guardianName: dto.guardianName?.trim() || null,
+          guardianRelationship: dto.guardianRelationship?.trim() || null,
+          guardianEmail: dto.guardianEmail?.trim()?.toLowerCase() || null,
+          guardianPhone: normalizeNigerianPhone(dto.guardianPhone) || dto.guardianPhone?.trim() || null,
+          parentLinkCode,
+        },
+        include: {
+          user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } },
+          department: true,
+          schoolClass: true,
+        },
       });
+    });
+    if (existingUser && existingStudentTenant?.schoolManaged) {
+      // Password was reset above: sign the old sessions out.
+      await this.prisma.refreshToken.deleteMany({ where: { userId: existingUser.id } }).catch(() => undefined);
+      await this.sessions.revokeAll(existingUser.id, 'RESET').catch(() => undefined);
     }
-    // Existing accounts in other schools keep their details and password; they just gain this school.
-
-    const membership = await this.prisma.membership.create({
-      data: {
-        userId: user.id,
-        schoolId,
-        role: 'STUDENT',
-        loginId: cleanMatric,
-        mustChangePassword: !isExistingAccount,
-        isDefault: !existingStudentTenant?.hasOtherSchools,
-        status: 'ACTIVE',
-      },
-    });
-
-    const studentProfile = await this.prisma.studentProfile.create({
-      data: {
-        userId: user.id,
-        schoolId,
-        matricOrAdmissionNo: cleanMatric,
-        departmentId: resolvedDepartmentId,
-        classId: dto.classId || null,
-        level: resolvedLevel,
-        age: this.normalizeStudentAge(dto.age),
-        guardianName: dto.guardianName?.trim() || null,
-        guardianRelationship: dto.guardianRelationship?.trim() || null,
-        guardianEmail: dto.guardianEmail?.trim()?.toLowerCase() || null,
-        guardianPhone: normalizeNigerianPhone(dto.guardianPhone) || dto.guardianPhone?.trim() || null,
-        parentLinkCode: await this.newParentLinkCode(),
-      },
-      include: {
-        user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } },
-        department: true,
-        schoolClass: true,
-      },
-    });
 
     return {
       success: true,
@@ -3287,6 +3360,304 @@ export class SchoolsService {
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // Bulk student import: class / department resolution (shared by the sync and background paths)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Turns client-chosen mappings (raw name as typed -> existing id | 'CREATE') into
+   * normalized-name -> id maps, creating every 'CREATE' entry once. Returns null maps when the
+   * client sent no mappings (old clients: unknown classes are auto-created per row).
+   */
+  async resolveStudentImportMappings(
+    schoolId: string,
+    classMappings?: Record<string, string> | null,
+    departmentMappings?: Record<string, string> | null,
+  ): Promise<StudentImportResolvedMappings> {
+    const hasClass = Boolean(classMappings && typeof classMappings === 'object');
+    const hasDept = Boolean(departmentMappings && typeof departmentMappings === 'object');
+    if (!hasClass && !hasDept) return { classMappings: null, departmentMappings: null };
+
+    const [departments, classes] = await Promise.all([
+      this.prisma.department.findMany({ where: { schoolId }, select: { id: true, name: true, code: true } }),
+      this.prisma.schoolClass.findMany({ where: { schoolId }, select: { id: true, name: true, levelCode: true } }),
+    ]);
+
+    const departmentOut: Record<string, string> = {};
+    if (hasDept) {
+      const deptIds = new Set(departments.map((d) => d.id));
+      const deptByKey = new Map<string, string>();
+      departments.forEach((d) => {
+        deptByKey.set(normalizeImportKey(d.name), d.id);
+        deptByKey.set(normalizeImportKey(d.code), d.id);
+      });
+      for (const [rawName, target] of Object.entries(departmentMappings || {})) {
+        const name = String(rawName || '').trim();
+        const key = normalizeImportKey(name);
+        if (!key) continue;
+        if (target === 'CREATE') {
+          let id = deptByKey.get(key);
+          if (!id) {
+            const created = await this.createDepartment(schoolId, {
+              name,
+              code: this.uniqueDepartmentCode(key, departments.map((d) => d.code)),
+            });
+            id = created.department.id;
+            departments.push({ id, name: created.department.name, code: created.department.code });
+            deptByKey.set(key, id);
+          }
+          departmentOut[key] = id;
+        } else {
+          if (!deptIds.has(String(target))) {
+            throw new BadRequestException(`The department picked for "${name}" doesn't belong to this school.`);
+          }
+          departmentOut[key] = String(target);
+        }
+      }
+    }
+
+    const classOut: Record<string, string> = {};
+    if (hasClass) {
+      const classIds = new Set(classes.map((c) => c.id));
+      const classByKey = new Map<string, string>();
+      classes.forEach((c) => classByKey.set(normalizeImportKey(c.name), c.id));
+      for (const [rawName, target] of Object.entries(classMappings || {})) {
+        const name = String(rawName || '').trim();
+        const key = normalizeImportKey(name);
+        if (!key) continue;
+        if (target === 'CREATE') {
+          let id = classByKey.get(key);
+          if (!id) {
+            const created = await this.createSchoolClass(schoolId, { name, levelCode: key.slice(0, 8) });
+            id = created.schoolClass.id;
+            classByKey.set(key, id);
+          }
+          classOut[key] = id;
+        } else {
+          if (!classIds.has(String(target))) {
+            throw new BadRequestException(`The class picked for "${name}" doesn't belong to this school.`);
+          }
+          classOut[key] = String(target);
+        }
+      }
+    }
+
+    return {
+      classMappings: hasClass ? classOut : null,
+      departmentMappings: hasDept ? departmentOut : null,
+    };
+  }
+
+  private uniqueDepartmentCode(key: string, existingCodes: string[]) {
+    const taken = new Set(existingCodes.map((c) => String(c || '').toUpperCase()));
+    const base = key.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'DEPT';
+    if (!taken.has(base)) return base;
+    for (let n = 2; n < 1000; n++) {
+      const candidate = `${base.slice(0, 8)}${n}`;
+      if (!taken.has(candidate)) return candidate;
+    }
+    return `${base.slice(0, 6)}${Date.now() % 10000}`;
+  }
+
+  /** Lookup maps for one import run (existing classes / departments + resolved mappings). */
+  async buildStudentImportContext(
+    schoolId: string,
+    mappings?: StudentImportResolvedMappings | null,
+  ): Promise<StudentImportContext> {
+    const [departments, classes] = await Promise.all([
+      this.prisma.department.findMany({ where: { schoolId } }),
+      this.prisma.schoolClass.findMany({ where: { schoolId } }),
+    ]);
+    const deptMap = new Map<string, string>();
+    departments.forEach((d) => {
+      deptMap.set(d.id, d.id);
+      deptMap.set(normalizeImportKey(d.code), d.id);
+      deptMap.set(normalizeImportKey(d.name), d.id);
+    });
+    const classMap = new Map<string, string>();
+    classes.forEach((c) => {
+      classMap.set(c.id, c.id);
+      classMap.set(normalizeImportKey(c.name), c.id);
+      if (c.levelCode) classMap.set(normalizeImportKey(c.levelCode), c.id);
+    });
+    return {
+      deptMap,
+      classMap,
+      classMappings: mappings?.classMappings ?? null,
+      departmentMappings: mappings?.departmentMappings ?? null,
+    };
+  }
+
+  /**
+   * Class / department ids for one import row. Throws a BadRequestException (row fails, needs a fix)
+   * when a class or department can't be resolved; never silently imports without the class.
+   */
+  async resolveStudentImportRow(
+    schoolId: string,
+    ctx: StudentImportContext,
+    row: { departmentId?: string; departmentCode?: string; departmentName?: string; classId?: string; className?: string },
+  ): Promise<{ deptId?: string; clsId?: string }> {
+    const deptRaw = String(row.departmentCode || row.departmentName || '').trim();
+    let deptId: string | undefined = row.departmentId || undefined;
+    if (!deptId && deptRaw) {
+      const key = normalizeImportKey(deptRaw);
+      deptId = ctx.deptMap.get(key) || ctx.departmentMappings?.[key];
+      if (!deptId && ctx.departmentMappings) {
+        throw new BadRequestException(
+          `Department "${deptRaw}" doesn't exist. Create it or pick an existing department, then retry.`,
+        );
+      }
+      // No mappings (old clients): unknown departments are ignored, as before.
+    }
+
+    let clsId: string | undefined = row.classId || undefined;
+    const className = String(row.className || '').trim();
+    if (!clsId && className) {
+      const key = normalizeImportKey(className);
+      clsId = ctx.classMap.get(key) || ctx.classMappings?.[key];
+      if (!clsId) {
+        if (ctx.classMappings) {
+          throw new BadRequestException(
+            `Class "${className}" doesn't exist. Create it or pick an existing class, then retry.`,
+          );
+        }
+        // No mappings (old clients): create the class once, then reuse it for later rows.
+        try {
+          const created = await this.createSchoolClass(schoolId, {
+            name: className,
+            levelCode: key.slice(0, 8),
+            departmentId: deptId,
+          });
+          clsId = created.schoolClass.id;
+          ctx.classMap.set(key, clsId);
+        } catch (err: any) {
+          // Another row may have created it in the meantime.
+          const existing = await this.prisma.schoolClass.findMany({
+            where: { schoolId },
+            select: { id: true, name: true },
+          });
+          const match = existing.find((c) => normalizeImportKey(c.name) === key);
+          if (match) {
+            clsId = match.id;
+            ctx.classMap.set(key, clsId);
+          } else if (err instanceof HttpException) {
+            throw new BadRequestException(
+              `Class "${className}" doesn't exist and couldn't be created (${err.message}). Create it or pick an existing class, then retry.`,
+            );
+          } else {
+            throw err;
+          }
+        }
+      }
+    }
+    return { deptId, clsId };
+  }
+
+  /** Existing student in this school with the same admission number and name (idempotent re-runs). */
+  async findExistingImportedStudent(schoolId: string, matric: string, fullName: string) {
+    const clean = String(matric || '').trim().toUpperCase();
+    if (!clean) return null;
+    const profile = await this.prisma.studentProfile.findFirst({
+      where: { schoolId, matricOrAdmissionNo: { equals: clean, mode: 'insensitive' } },
+      select: {
+        matricOrAdmissionNo: true,
+        parentLinkCode: true,
+        level: true,
+        user: { select: { fullName: true, email: true, loginId: true } },
+      },
+    });
+    if (!profile) return null;
+    const sameName =
+      String(profile.user?.fullName || '').trim().toLowerCase() === String(fullName || '').trim().toLowerCase();
+    return sameName ? profile : null;
+  }
+
+  /** Existing teacher in this school with the same staff ID or email and name (idempotent re-runs). */
+  async findExistingImportedStaff(schoolId: string, staffId: string | undefined, email: string | undefined, fullName: string) {
+    const cleanId = String(staffId || '').trim().toUpperCase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanId && !cleanEmail) return null;
+    const profile = await this.prisma.teacherProfile.findFirst({
+      where: {
+        schoolId,
+        OR: [
+          ...(cleanId ? [{ staffId: { equals: cleanId, mode: 'insensitive' as const } }] : []),
+          ...(cleanEmail ? [{ user: { email: { equals: cleanEmail, mode: 'insensitive' as const } } }] : []),
+        ],
+      },
+      select: { staffId: true, title: true, user: { select: { fullName: true, email: true, loginId: true, role: true } } },
+    });
+    if (!profile) return null;
+    const sameName =
+      String(profile.user?.fullName || '').trim().toLowerCase() === String(fullName || '').trim().toLowerCase();
+    return sameName ? profile : null;
+  }
+
+  /**
+   * Classes / departments named in an import file that don't exist yet, each with up to 3
+   * similar existing ones, so the admin can map or create them before importing.
+   */
+  async previewStudentImport(
+    schoolId: string,
+    dto: { rows?: Array<{ className?: string; departmentName?: string; departmentCode?: string }> },
+  ) {
+    const rows = Array.isArray(dto?.rows) ? dto.rows : [];
+    const [departments, classes] = await Promise.all([
+      this.prisma.department.findMany({ where: { schoolId }, select: { id: true, name: true, code: true } }),
+      this.prisma.schoolClass.findMany({ where: { schoolId }, select: { id: true, name: true, levelCode: true } }),
+    ]);
+    const classKeys = new Set<string>();
+    classes.forEach((c) => {
+      classKeys.add(normalizeImportKey(c.name));
+      if (c.levelCode) classKeys.add(normalizeImportKey(c.levelCode));
+    });
+    const deptKeys = new Set<string>();
+    departments.forEach((d) => {
+      deptKeys.add(normalizeImportKey(d.name));
+      deptKeys.add(normalizeImportKey(d.code));
+    });
+
+    const unknownClasses = new Map<string, { name: string; count: number }>();
+    const unknownDepts = new Map<string, { name: string; count: number }>();
+    for (const r of rows) {
+      const cls = String(r?.className || '').trim();
+      const clsKey = normalizeImportKey(cls);
+      if (clsKey && !classKeys.has(clsKey)) {
+        const e = unknownClasses.get(clsKey) || { name: cls, count: 0 };
+        e.count += 1;
+        unknownClasses.set(clsKey, e);
+      }
+      const dept = String(r?.departmentName || r?.departmentCode || '').trim();
+      const deptKey = normalizeImportKey(dept);
+      if (deptKey && !deptKeys.has(deptKey)) {
+        const e = unknownDepts.get(deptKey) || { name: dept, count: 0 };
+        e.count += 1;
+        unknownDepts.set(deptKey, e);
+      }
+    }
+
+    const suggest = (key: string, options: Array<{ id: string; name: string }>) =>
+      options
+        .map((o) => ({ id: o.id, name: o.name, score: importNameSimilarity(key, normalizeImportKey(o.name)) }))
+        .filter((o) => o.score >= 0.4)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 3)
+        .map(({ id, name }) => ({ id, name }));
+
+    return {
+      unknownClasses: Array.from(unknownClasses.entries()).map(([key, v]) => ({
+        name: v.name,
+        count: v.count,
+        suggestions: suggest(key, classes),
+      })),
+      unknownDepartments: Array.from(unknownDepts.entries()).map(([key, v]) => ({
+        name: v.name,
+        count: v.count,
+        suggestions: suggest(key, departments),
+      })),
+    };
+  }
+
   async bulkImportStudents(
     schoolId: string,
     dto: {
@@ -3296,6 +3667,7 @@ export class SchoolsService {
         email?: string;
         departmentId?: string;
         departmentCode?: string;
+        departmentName?: string;
         classId?: string;
         className?: string;
         level?: string;
@@ -3304,7 +3676,10 @@ export class SchoolsService {
         guardianRelationship?: string;
         guardianEmail?: string;
         guardianPhone?: string;
+        sourceRow?: number;
       }>;
+      classMappings?: Record<string, string>;
+      departmentMappings?: Record<string, string>;
     },
   ) {
     if (!dto.students?.length) {
@@ -3313,72 +3688,25 @@ export class SchoolsService {
     // Don't half-import: refuse the whole file if it doesn't fit in the plan's seats.
     await this.assertSeatsAvailable(schoolId, 'students', dto.students.length);
 
-    const [departments, classes, school] = await Promise.all([
-      this.prisma.department.findMany({ where: { schoolId } }),
-      this.prisma.schoolClass.findMany({ where: { schoolId } }),
-      this.prisma.school.findUnique({ where: { id: schoolId } }),
-    ]);
-
+    const school = await this.prisma.school.findUnique({ where: { id: schoolId } });
     if (!school) throw new NotFoundException('School not found.');
 
-    const normalizeKey = (val: string) => (val || '').replace(/[\s\-_]+/g, '').toUpperCase();
-
-    const deptMap = new Map<string, string>();
-    departments.forEach((d) => {
-      deptMap.set(d.id, d.id);
-      deptMap.set(normalizeKey(d.code), d.id);
-      deptMap.set(normalizeKey(d.name), d.id);
-    });
-
-    const classMap = new Map<string, string>();
-    classes.forEach((c) => {
-      classMap.set(c.id, c.id);
-      classMap.set(normalizeKey(c.name), c.id);
-      if (c.levelCode) classMap.set(normalizeKey(c.levelCode), c.id);
-    });
+    const mappings = await this.resolveStudentImportMappings(schoolId, dto.classMappings, dto.departmentMappings);
+    const ctx = await this.buildStudentImportContext(schoolId, mappings);
 
     const slips: any[] = [];
     const errors: any[] = [];
 
     for (let i = 0; i < dto.students.length; i++) {
       const row = dto.students[i];
+      const rowNum = importRowNumber(row, i);
       if (!row.fullName?.trim() || !row.matricOrAdmissionNo?.trim()) {
-        errors.push({ row: i + 1, error: 'Full name and Matric/Admission number are required.' });
+        errors.push({ row: rowNum, error: 'Full name and Matric/Admission number are required.' });
         continue;
       }
 
-      const deptId =
-        row.departmentId ||
-        (row.departmentCode
-          ? deptMap.get(normalizeKey(row.departmentCode))
-          : undefined);
-
-      let clsId =
-        row.classId ||
-        (row.className ? classMap.get(normalizeKey(row.className)) : undefined);
-
-      // If the imported file specified a class name (e.g. "JSS 1B" or "SS 2A") that doesn't exist yet, create it!
-      if (!clsId && row.className?.trim()) {
-        const cleanClassName = row.className.trim();
-        const normClass = normalizeKey(cleanClassName);
-        if (classMap.has(normClass)) {
-          clsId = classMap.get(normClass);
-        } else {
-          try {
-            const createdCls = await this.createSchoolClass(schoolId, {
-              name: cleanClassName,
-              levelCode: normClass.slice(0, 8),
-              departmentId: deptId,
-            });
-            clsId = createdCls.schoolClass.id;
-            classMap.set(normClass, clsId);
-          } catch {
-            // Ignore class auto-create error and continue
-          }
-        }
-      }
-
       try {
+        const { deptId, clsId } = await this.resolveStudentImportRow(schoolId, ctx, row);
         const res = await this.createSchoolStudent(schoolId, {
           fullName: row.fullName,
           matricOrAdmissionNo: row.matricOrAdmissionNo,
@@ -3395,7 +3723,7 @@ export class SchoolsService {
         slips.push(res.credentialSlip);
       } catch (err: any) {
         errors.push({
-          row: i + 1,
+          row: rowNum,
           matricOrAdmissionNo: row.matricOrAdmissionNo,
           error: err?.message || 'Failed to create student',
         });
@@ -4142,6 +4470,7 @@ export class SchoolsService {
         title?: string;
         gender?: string;
         employmentType?: string;
+        sourceRow?: number;
       }>;
     },
   ) {
@@ -4157,7 +4486,7 @@ export class SchoolsService {
       const row = rows[i] || ({} as any);
       const fullName = String(row.fullName || '').trim();
       if (!fullName) {
-        errors.push({ row: i + 1, error: 'Full name is required.' });
+        errors.push({ row: importRowNumber(row, i), error: 'Full name is required.' });
         continue;
       }
       try {
@@ -4173,7 +4502,7 @@ export class SchoolsService {
         });
         slips.push(res.credentialSlip);
       } catch (err: any) {
-        errors.push({ row: i + 1, fullName, error: err?.message || 'Could not add this teacher.' });
+        errors.push({ row: importRowNumber(row, i), fullName, error: err?.message || 'Could not add this teacher.' });
       }
     }
     return { success: true, created: slips.length, slips, errors };

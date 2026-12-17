@@ -10,11 +10,15 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { Cron } from '@nestjs/schedule';
 import type { Queue, Worker } from 'bullmq';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { InAppNotificationGateway } from '../notifications/gateways/in-app-notification.gateway.js';
-import { SchoolsService } from './schools.service.js';
+import { SchoolsService, importRowNumber, type StudentImportResolvedMappings } from './schools.service.js';
+import { findAdminMembership } from '../../common/guards/admin-permission.guard.js';
+import { ADMIN_PERMISSION_LABELS } from '../../common/decorators/admin-permission.decorator.js';
+import { isInternalEmail } from '../../common/utils/credentials.util.js';
 
 export type BulkImportKind = 'STUDENTS' | 'STAFF';
 export type BulkImportStatus =
@@ -34,15 +38,39 @@ export interface BulkImportFailedRow {
 }
 
 const QUEUE_NAME = 'school-bulk-import';
-const SLIP_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Temporary-password login slips are kept 7 days, then wiped by a daily sweep. */
+const SLIP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RESUME_WINDOW_MS = 2 * 60 * 60 * 1000;
 const LIST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_STUDENT_ROWS = 1500;
 const MAX_STAFF_ROWS = 500;
-const PROGRESS_FLUSH_INTERVAL = 5;
+/** Counters are saved after every row; the slips / failed-row JSON every N rows (and at the end). */
+const PROGRESS_FLUSH_INTERVAL = 10;
+const FINISHED_STATUSES = ['COMPLETED', 'PARTIAL', 'FAILED'];
+const ALREADY_EXISTS_PASSWORD = 'Account already exists. Use Reset Password to issue a new one.';
+/** Summary fields only: progress writes must not read back the big JSON columns. */
+const SUMMARY_SELECT = {
+  id: true,
+  schoolId: true,
+  actorId: true,
+  kind: true,
+  status: true,
+  totalRows: true,
+  processedRows: true,
+  createdCount: true,
+  failedCount: true,
+  retryableCount: true,
+  parentJobId: true,
+  errorMessage: true,
+  startedAt: true,
+  finishedAt: true,
+  createdAt: true,
+} as const;
 
-const normalizeKey = (val: string) =>
-  (val || '').replace(/[\s\-_]+/g, '').toUpperCase();
+export interface BulkImportRetryRowFix {
+  row: number;
+  data: Record<string, any>;
+}
 
 /**
  * Transient errors (network blips, Postgres timeouts/pool exhaustion, 5xx) are
@@ -88,7 +116,8 @@ function errorMessageOf(err: any, fallback: string): string {
 @Injectable()
 export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(SchoolBulkImportService.name);
-  private readonly concurrency = 2;
+  // One import at a time: two jobs must never race on class creation or seat counts.
+  private readonly concurrency = 1;
 
   private bullQueue: Queue | null = null;
   private bullWorker: Worker | null = null;
@@ -199,28 +228,26 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
         const existingFailed = Array.isArray(job.failedRowsJson)
           ? (job.failedRowsJson as unknown as BulkImportFailedRow[])
           : [];
-        const start = Math.max(0, job.processedRows);
-        const interruptedRows: BulkImportFailedRow[] = rows.slice(start).map((r, offset) => ({
-          row: start + offset + 1,
-          label: String(r?.fullName || r?.matricOrAdmissionNo || r?.staffId || `Row ${start + offset + 1}`),
-          identifier:
-            job.kind === 'STUDENTS'
-              ? r?.matricOrAdmissionNo
-                ? String(r.matricOrAdmissionNo)
-                : undefined
-              : r?.staffId
-                ? String(r.staffId)
-                : undefined,
-          error: 'Server restarted before this row was processed.',
-          retryable: true,
-          rowData: r,
-        }));
+        // The saved slips / failed rows cover rows up to the last checkpoint; everything after it
+        // goes back as retryable (rows created after the checkpoint are skipped on retry as
+        // "already exists", so nothing is duplicated).
+        const start = Math.max(0, job.checkpointRows || 0);
+        const interruptedRows = this.unprocessedRows(
+          job.kind,
+          rows,
+          start,
+          'Server restarted before this row was processed.',
+        );
+        const slipsCount = Array.isArray(job.slipsJson) ? job.slipsJson.length : 0;
         const allFailed = [...existingFailed, ...interruptedRows];
         const retryableCount = allFailed.filter((f) => f.retryable).length;
         await this.prisma.schoolBulkImportJob.update({
           where: { id: job.id },
           data: {
-            status: job.createdCount > 0 ? 'PARTIAL' : 'FAILED',
+            status: slipsCount > 0 ? 'PARTIAL' : 'FAILED',
+            processedRows: rows.length,
+            checkpointRows: rows.length,
+            createdCount: slipsCount,
             failedCount: allFailed.length,
             retryableCount,
             failedRowsJson: allFailed as unknown as Prisma.InputJsonValue,
@@ -311,23 +338,94 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
     this.gateway.emitBulkImportProgress(job.actorId, this.toSummary(job));
   }
 
+  // ---------------------------------------------------------------------------
+  // Permissions (restricted school admins): STUDENTS for student jobs, STAFF for staff jobs
+  // ---------------------------------------------------------------------------
+
+  /** Job kinds this caller may see, checked the same way AdminPermissionGuard checks areas. */
+  async allowedKinds(req: any): Promise<BulkImportKind[]> {
+    const user = req?.user;
+    if (String(user?.role || '').toUpperCase() !== 'SCHOOL_ADMIN') return ['STUDENTS', 'STAFF'];
+    const membership = await findAdminMembership(
+      this.prisma,
+      req?.userId || user?.id,
+      user?.membershipId,
+      user?.schoolId,
+    );
+    if (!membership || !membership.isRestrictedAdmin) return ['STUDENTS', 'STAFF'];
+    const perms = membership.adminPermissions || [];
+    return (['STUDENTS', 'STAFF'] as BulkImportKind[]).filter((k) => perms.includes(k));
+  }
+
+  private permissionDenied(kind: BulkImportKind) {
+    return new ForbiddenException({
+      code: 'ADMIN_PERMISSION_DENIED',
+      requiredPermission: kind,
+      message: `You don't have access to ${ADMIN_PERMISSION_LABELS[kind].label}. Ask the main school admin to give you access.`,
+    });
+  }
+
+  /** Loads the job's kind and throws 403 unless the caller has that area (404 if missing). */
+  async assertCanAccessJob(req: any, schoolId: string, jobId: string): Promise<BulkImportKind> {
+    const job = await this.prisma.schoolBulkImportJob.findFirst({
+      where: { id: jobId, schoolId },
+      select: { kind: true },
+    });
+    if (!job) throw new NotFoundException('Bulk import job not found.');
+    const kind = job.kind as BulkImportKind;
+    const allowed = await this.allowedKinds(req);
+    if (!allowed.includes(kind)) throw this.permissionDenied(kind);
+    return kind;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Enqueue
+  // ---------------------------------------------------------------------------
+
+  private validateRows(kind: BulkImportKind, input: unknown): Record<string, any>[] {
+    const rows = Array.isArray(input) ? (input as Record<string, any>[]) : [];
+    if (kind === 'STUDENTS') {
+      if (!rows.length) throw new BadRequestException('Student rows are required for bulk import.');
+      if (rows.length > MAX_STUDENT_ROWS) {
+        throw new BadRequestException(
+          `You can import up to ${MAX_STUDENT_ROWS} students per batch. Split the file and try again.`,
+        );
+      }
+    } else {
+      if (!rows.length) throw new BadRequestException('Add at least one teacher to import.');
+      if (rows.length > MAX_STAFF_ROWS) {
+        throw new BadRequestException(
+          `You can import up to ${MAX_STAFF_ROWS} teachers at a time. Split the file and try again.`,
+        );
+      }
+    }
+    return rows;
+  }
+
+  private queuedResponse(job: Parameters<SchoolBulkImportService['toSummary']>[0]) {
+    return {
+      success: true,
+      queued: true,
+      jobId: job.id,
+      job: this.toSummary(job),
+    };
+  }
+
   async enqueueStudents(
     schoolId: string,
     actorId: string,
     students: Array<Record<string, any>>,
-    parentJobId?: string,
+    options?: { classMappings?: Record<string, string>; departmentMappings?: Record<string, string> },
   ) {
-    const rows = Array.isArray(students) ? students : [];
-    if (!rows.length) {
-      throw new BadRequestException('Student rows are required for bulk import.');
-    }
-    if (rows.length > MAX_STUDENT_ROWS) {
-      throw new BadRequestException(
-        `You can import up to ${MAX_STUDENT_ROWS} students per batch. Split the file and try again.`,
-      );
-    }
+    const rows = this.validateRows('STUDENTS', students);
     // Check seat limits upfront so plan enforcement errors surface synchronously.
     await this.schoolsService.assertSeatsAvailable(schoolId, 'students', rows.length);
+    // Classes / departments marked CREATE are created once, now, so the job only sees ids.
+    const mappings = await this.schoolsService.resolveStudentImportMappings(
+      schoolId,
+      options?.classMappings,
+      options?.departmentMappings,
+    );
 
     const job = await this.prisma.schoolBulkImportJob.create({
       data: {
@@ -337,37 +435,17 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
         status: 'QUEUED',
         totalRows: rows.length,
         payloadJson: rows as unknown as Prisma.InputJsonValue,
-        parentJobId: parentJobId || null,
+        optionsJson: mappings as unknown as Prisma.InputJsonValue,
       },
     });
 
     await this.pushToQueue(job.id);
-    const summary = this.toSummary(job);
     this.emitProgress(job);
-
-    return {
-      success: true,
-      queued: true,
-      jobId: job.id,
-      job: summary,
-    };
+    return this.queuedResponse(job);
   }
 
-  async enqueueStaff(
-    schoolId: string,
-    actorId: string,
-    teachers: Array<Record<string, any>>,
-    parentJobId?: string,
-  ) {
-    const rows = Array.isArray(teachers) ? teachers : [];
-    if (!rows.length) {
-      throw new BadRequestException('Add at least one teacher to import.');
-    }
-    if (rows.length > MAX_STAFF_ROWS) {
-      throw new BadRequestException(
-        `You can import up to ${MAX_STAFF_ROWS} teachers at a time. Split the file and try again.`,
-      );
-    }
+  async enqueueStaff(schoolId: string, actorId: string, teachers: Array<Record<string, any>>) {
+    const rows = this.validateRows('STAFF', teachers);
     // Check seat limits upfront so plan enforcement errors surface synchronously.
     await this.schoolsService.assertSeatsAvailable(schoolId, 'staff', rows.length);
 
@@ -379,32 +457,93 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
         status: 'QUEUED',
         totalRows: rows.length,
         payloadJson: rows as unknown as Prisma.InputJsonValue,
-        parentJobId: parentJobId || null,
       },
     });
 
     await this.pushToQueue(job.id);
-    const summary = this.toSummary(job);
     this.emitProgress(job);
+    return this.queuedResponse(job);
+  }
 
+  // ---------------------------------------------------------------------------
+  // Worker
+  // ---------------------------------------------------------------------------
+
+  private rowLabel(kind: string, row: Record<string, any>, rowNum: number) {
+    return String(
+      row?.fullName || (kind === 'STUDENTS' ? row?.matricOrAdmissionNo : row?.staffId) || `Row ${rowNum}`,
+    ).trim();
+  }
+
+  private rowIdentifier(kind: string, row: Record<string, any>) {
+    const raw = kind === 'STUDENTS' ? row?.matricOrAdmissionNo : row?.staffId;
+    return raw ? String(raw).trim() : undefined;
+  }
+
+  /** A failed-row entry; rowData keeps sourceRow so a retry reports the original sheet row. */
+  private failedRow(
+    kind: string,
+    row: Record<string, any>,
+    index: number,
+    error: string,
+    retryable: boolean,
+  ): BulkImportFailedRow {
+    const rowNum = importRowNumber(row, index);
     return {
-      success: true,
-      queued: true,
-      jobId: job.id,
-      job: summary,
+      row: rowNum,
+      label: this.rowLabel(kind, row, rowNum),
+      identifier: this.rowIdentifier(kind, row),
+      error,
+      retryable,
+      rowData: { ...(row || {}), sourceRow: rowNum },
     };
+  }
+
+  /** Rows from `start` on, as retryable failures (job stopped / server restarted before them). */
+  private unprocessedRows(kind: string, rows: Record<string, any>[], start: number, error: string) {
+    return rows
+      .slice(start)
+      .map((r, offset) => this.failedRow(kind, r || {}, start + offset, error, true));
   }
 
   async processJob(jobId: string) {
     const job = await this.prisma.schoolBulkImportJob.findUnique({ where: { id: jobId } });
     if (!job) return;
-    if (['COMPLETED', 'PARTIAL', 'FAILED'].includes(job.status)) return;
+    if (FINISHED_STATUSES.includes(job.status)) return;
 
     const rows = Array.isArray(job.payloadJson) ? (job.payloadJson as Record<string, any>[]) : [];
     const slips: any[] = Array.isArray(job.slipsJson) ? [...(job.slipsJson as any[])] : [];
     const failedRows: BulkImportFailedRow[] = Array.isArray(job.failedRowsJson)
       ? [...(job.failedRowsJson as unknown as BulkImportFailedRow[])]
       : [];
+    // Resume from the last point where slips / failed rows were fully saved. Rows created after it
+    // are found by the "already exists" check, so nothing is created twice.
+    const startIndex = Math.min(rows.length, Math.max(0, job.checkpointRows || 0));
+    let nextIndex = startIndex;
+    let checkpoint = startIndex;
+
+    const save = async (processed: number, full: boolean) => {
+      const retryableCount = failedRows.filter((f) => f.retryable).length;
+      const updated = await this.prisma.schoolBulkImportJob.update({
+        where: { id: job.id },
+        data: {
+          processedRows: processed,
+          createdCount: slips.length,
+          failedCount: failedRows.length,
+          retryableCount,
+          ...(full
+            ? {
+                checkpointRows: processed,
+                slipsJson: slips as unknown as Prisma.InputJsonValue,
+                failedRowsJson: failedRows as unknown as Prisma.InputJsonValue,
+              }
+            : {}),
+        },
+        select: SUMMARY_SELECT,
+      });
+      if (full) checkpoint = processed;
+      this.emitProgress({ ...updated, slipsJson: slips });
+    };
 
     try {
       const runningJob = await this.prisma.schoolBulkImportJob.update({
@@ -413,259 +552,267 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
           status: 'RUNNING',
           startedAt: job.startedAt ?? new Date(),
         },
+        select: SUMMARY_SELECT,
       });
-      this.emitProgress(runningJob);
+      this.emitProgress({ ...runningJob, slipsJson: slips });
 
-      const startIndex = Math.max(0, job.processedRows || 0);
+      const school = await this.prisma.school.findUnique({
+        where: { id: job.schoolId },
+        select: { name: true, schoolCode: true },
+      });
+      if (!school) throw new NotFoundException('School not found.');
 
-      if (job.kind === 'STUDENTS') {
-        const [departments, classes, school] = await Promise.all([
-          this.prisma.department.findMany({ where: { schoolId: job.schoolId } }),
-          this.prisma.schoolClass.findMany({ where: { schoolId: job.schoolId } }),
-          this.prisma.school.findUnique({ where: { id: job.schoolId } }),
-        ]);
-        if (!school) throw new NotFoundException('School not found.');
+      const ctx =
+        job.kind === 'STUDENTS'
+          ? await this.schoolsService.buildStudentImportContext(
+              job.schoolId,
+              (job.optionsJson as unknown as StudentImportResolvedMappings | null) || null,
+            )
+          : null;
 
-        const deptMap = new Map<string, string>();
-        departments.forEach((d) => {
-          deptMap.set(d.id, d.id);
-          deptMap.set(normalizeKey(d.code), d.id);
-          deptMap.set(normalizeKey(d.name), d.id);
-        });
+      for (let i = startIndex; i < rows.length; i++) {
+        const row = rows[i] || {};
+        // Rows that can't be found again by ID / email (teachers with neither) are saved at once,
+        // so a restart can never create them twice.
+        const mustCheckpoint =
+          job.kind === 'STUDENTS'
+            ? await this.processStudentRow(job.schoolId, school, ctx!, row, i, slips, failedRows)
+            : await this.processStaffRow(job.schoolId, school, row, i, slips, failedRows);
+        nextIndex = i + 1;
 
-        const classMap = new Map<string, string>();
-        classes.forEach((c) => {
-          classMap.set(c.id, c.id);
-          classMap.set(normalizeKey(c.name), c.id);
-          if (c.levelCode) classMap.set(normalizeKey(c.levelCode), c.id);
-        });
-
-        for (let i = startIndex; i < rows.length; i++) {
-          const row = rows[i] || {};
-          const rowNum = i + 1;
-          const label = String(row.fullName || row.matricOrAdmissionNo || `Row ${rowNum}`).trim();
-          const identifier = row.matricOrAdmissionNo
-            ? String(row.matricOrAdmissionNo).trim()
-            : undefined;
-
-          if (!row.fullName?.trim() || !row.matricOrAdmissionNo?.trim()) {
-            failedRows.push({
-              row: rowNum,
-              label,
-              identifier,
-              error: 'Full name and Matric/Admission number are required.',
-              retryable: false,
-              rowData: row,
-            });
-          } else {
-            const deptId =
-              row.departmentId ||
-              (row.departmentCode ? deptMap.get(normalizeKey(row.departmentCode)) : undefined);
-
-            let clsId =
-              row.classId ||
-              (row.className ? classMap.get(normalizeKey(row.className)) : undefined);
-
-            if (!clsId && row.className?.trim()) {
-              const cleanClassName = row.className.trim();
-              const normClass = normalizeKey(cleanClassName);
-              if (classMap.has(normClass)) {
-                clsId = classMap.get(normClass);
-              } else {
-                try {
-                  const createdCls = await this.schoolsService.createSchoolClass(job.schoolId, {
-                    name: cleanClassName,
-                    levelCode: normClass.slice(0, 8),
-                    departmentId: deptId,
-                  });
-                  clsId = createdCls.schoolClass.id;
-                  classMap.set(normClass, clsId);
-                } catch {
-                  // Ignore class auto-create errors and proceed
-                }
-              }
-            }
-
-            const attemptStudent = () =>
-              this.schoolsService.createSchoolStudent(job.schoolId, {
-                fullName: row.fullName,
-                matricOrAdmissionNo: row.matricOrAdmissionNo,
-                email: row.email,
-                departmentId: deptId,
-                classId: clsId,
-                level: row.level || row.className || '100L',
-                age: row.age,
-                guardianName: row.guardianName,
-                guardianRelationship: row.guardianRelationship,
-                guardianEmail: row.guardianEmail,
-                guardianPhone: row.guardianPhone,
-              });
-
-            try {
-              const res = await attemptStudent();
-              slips.push(res.credentialSlip);
-            } catch (err: any) {
-              if (isRetryableImportError(err)) {
-                await new Promise((r) => setTimeout(r, 350));
-                try {
-                  const retryRes = await attemptStudent();
-                  slips.push(retryRes.credentialSlip);
-                } catch (retryErr: any) {
-                  failedRows.push({
-                    row: rowNum,
-                    label,
-                    identifier,
-                    error: errorMessageOf(retryErr, 'Failed to create student'),
-                    retryable: isRetryableImportError(retryErr),
-                    rowData: row,
-                  });
-                }
-              } else {
-                failedRows.push({
-                  row: rowNum,
-                  label,
-                  identifier,
-                  error: errorMessageOf(err, 'Failed to create student'),
-                  retryable: false,
-                  rowData: row,
-                });
-              }
-            }
-          }
-
-          if ((i + 1) % PROGRESS_FLUSH_INTERVAL === 0 || i === rows.length - 1) {
-            await this.flushProgress(job.id, i + 1, slips, failedRows);
-          }
-        }
-      } else {
-        for (let i = startIndex; i < rows.length; i++) {
-          const row = rows[i] || {};
-          const rowNum = i + 1;
-          const fullName = String(row.fullName || '').trim();
-          const identifier = row.staffId ? String(row.staffId).trim() : undefined;
-
-          if (!fullName) {
-            failedRows.push({
-              row: rowNum,
-              label: `Row ${rowNum}`,
-              identifier,
-              error: 'Full name is required.',
-              retryable: false,
-              rowData: row,
-            });
-          } else {
-            const attemptStaff = () =>
-              this.schoolsService.createSchoolStaff(job.schoolId, {
-                fullName,
-                role: 'TEACHER',
-                email: row.email ? String(row.email) : undefined,
-                phoneNumber: row.phoneNumber ? String(row.phoneNumber) : undefined,
-                staffId: row.staffId ? String(row.staffId) : undefined,
-                title: row.title ? String(row.title) : undefined,
-                gender: row.gender ? String(row.gender) : undefined,
-                employmentType: row.employmentType ? String(row.employmentType) : undefined,
-              });
-
-            try {
-              const res = await attemptStaff();
-              slips.push(res.credentialSlip);
-            } catch (err: any) {
-              if (isRetryableImportError(err)) {
-                await new Promise((r) => setTimeout(r, 350));
-                try {
-                  const retryRes = await attemptStaff();
-                  slips.push(retryRes.credentialSlip);
-                } catch (retryErr: any) {
-                  failedRows.push({
-                    row: rowNum,
-                    label: fullName,
-                    identifier,
-                    error: errorMessageOf(retryErr, 'Could not add this teacher.'),
-                    retryable: isRetryableImportError(retryErr),
-                    rowData: row,
-                  });
-                }
-              } else {
-                failedRows.push({
-                  row: rowNum,
-                  label: fullName,
-                  identifier,
-                  error: errorMessageOf(err, 'Could not add this teacher.'),
-                  retryable: false,
-                  rowData: row,
-                });
-              }
-            }
-          }
-
-          if ((i + 1) % PROGRESS_FLUSH_INTERVAL === 0 || i === rows.length - 1) {
-            await this.flushProgress(job.id, i + 1, slips, failedRows);
-          }
-        }
+        const full =
+          mustCheckpoint || i === rows.length - 1 || nextIndex - checkpoint >= PROGRESS_FLUSH_INTERVAL;
+        await save(nextIndex, full);
       }
 
-      const createdCount = slips.length;
-      const failedCount = failedRows.length;
-      const retryableCount = failedRows.filter((f) => f.retryable).length;
-      const finalStatus: BulkImportStatus =
-        failedCount === 0 ? 'COMPLETED' : createdCount > 0 ? 'PARTIAL' : 'FAILED';
-
-      const completedJob = await this.prisma.schoolBulkImportJob.update({
-        where: { id: job.id },
-        data: {
-          status: finalStatus,
-          processedRows: rows.length,
-          createdCount,
-          failedCount,
-          retryableCount,
-          slipsJson: slips as unknown as Prisma.InputJsonValue,
-          failedRowsJson: failedRows as unknown as Prisma.InputJsonValue,
-          payloadJson: Prisma.DbNull,
-          finishedAt: new Date(),
-        },
-      });
-
-      this.emitProgress(completedJob);
-      this.notifyActor(completedJob);
+      await this.finishJob(job.id, rows.length, slips, failedRows);
     } catch (err: any) {
       const msg = errorMessageOf(err, 'Bulk import job failed unexpectedly.');
       this.logger.warn(`Bulk import job ${job.id} failed: ${msg}`);
-      const failedJob = await this.prisma.schoolBulkImportJob
-        .update({
-          where: { id: job.id },
-          data: {
-            status: 'FAILED',
-            errorMessage: msg.slice(0, 800),
-            finishedAt: new Date(),
-          },
-        })
-        .catch(() => null);
-      if (failedJob) {
-        this.emitProgress(failedJob);
-        this.notifyActor(failedJob, msg);
+      // Keep the slips made so far and hand every row not yet processed back as retryable.
+      failedRows.push(
+        ...this.unprocessedRows(
+          job.kind,
+          rows,
+          nextIndex,
+          `The import stopped before this row was processed: ${msg.slice(0, 200)}`,
+        ),
+      );
+      const failedJob = await this.finishJob(job.id, rows.length, slips, failedRows, msg).catch(() => null);
+      if (!failedJob) {
+        await this.prisma.schoolBulkImportJob
+          .update({
+            where: { id: job.id },
+            data: { status: 'FAILED', errorMessage: msg.slice(0, 800), finishedAt: new Date() },
+          })
+          .catch(() => null);
       }
     }
   }
 
-  private async flushProgress(
+  private async finishJob(
     jobId: string,
-    processedRows: number,
+    totalRows: number,
     slips: any[],
     failedRows: BulkImportFailedRow[],
+    fatalError?: string,
   ) {
+    const createdCount = slips.length;
+    const failedCount = failedRows.length;
     const retryableCount = failedRows.filter((f) => f.retryable).length;
-    const updated = await this.prisma.schoolBulkImportJob.update({
+    const finalStatus: BulkImportStatus =
+      failedCount === 0 && !fatalError ? 'COMPLETED' : createdCount > 0 ? 'PARTIAL' : 'FAILED';
+
+    const completedJob = await this.prisma.schoolBulkImportJob.update({
       where: { id: jobId },
       data: {
-        processedRows,
-        createdCount: slips.length,
-        failedCount: failedRows.length,
+        status: finalStatus,
+        processedRows: totalRows,
+        checkpointRows: totalRows,
+        createdCount,
+        failedCount,
         retryableCount,
         slipsJson: slips as unknown as Prisma.InputJsonValue,
         failedRowsJson: failedRows as unknown as Prisma.InputJsonValue,
+        payloadJson: Prisma.DbNull,
+        ...(fatalError ? { errorMessage: fatalError.slice(0, 800) } : {}),
+        finishedAt: new Date(),
       },
+      select: SUMMARY_SELECT,
     });
-    this.emitProgress(updated);
+
+    this.emitProgress({ ...completedJob, slipsJson: slips });
+    this.notifyActor(completedJob, fatalError);
+    return completedJob;
+  }
+
+  /** Creates (or recognises) one student. Returns true when progress must be saved right away. */
+  private async processStudentRow(
+    schoolId: string,
+    school: { name: string; schoolCode: string | null },
+    ctx: Awaited<ReturnType<SchoolsService['buildStudentImportContext']>>,
+    row: Record<string, any>,
+    index: number,
+    slips: any[],
+    failedRows: BulkImportFailedRow[],
+  ): Promise<boolean> {
+    const fullName = String(row.fullName || '').trim();
+    const matric = String(row.matricOrAdmissionNo || '').trim();
+    if (!fullName || !matric) {
+      failedRows.push(
+        this.failedRow('STUDENTS', row, index, 'Full name and Matric/Admission number are required.', false),
+      );
+      return false;
+    }
+
+    // Idempotency: a student with this admission number and name already in this school (a resumed
+    // or retried row that went through before) is counted, not created again.
+    const existing = await this.schoolsService.findExistingImportedStudent(schoolId, matric, fullName);
+    if (existing) {
+      const key = matric.toUpperCase();
+      if (slips.some((s) => String(s?.matricOrAdmissionNo || '').toUpperCase() === key)) {
+        failedRows.push(
+          this.failedRow('STUDENTS', row, index, `"${matric}" appears more than once in this file.`, false),
+        );
+        return false;
+      }
+      const email = existing.user?.email || null;
+      const hasEmail = Boolean(email) && !isInternalEmail(email);
+      slips.push({
+        fullName: existing.user?.fullName || fullName,
+        matricOrAdmissionNo: existing.matricOrAdmissionNo,
+        loginId: existing.user?.loginId || existing.matricOrAdmissionNo,
+        email: hasEmail ? email : null,
+        hasEmail,
+        parentLinkCode: existing.parentLinkCode,
+        initialPassword: ALREADY_EXISTS_PASSWORD,
+        level: existing.level,
+        schoolName: school.name,
+        schoolCode: school.schoolCode,
+        generatedAt: new Date().toISOString(),
+        alreadyExisted: true,
+      });
+      return false;
+    }
+
+    const attempt = async () => {
+      const { deptId, clsId } = await this.schoolsService.resolveStudentImportRow(schoolId, ctx, row);
+      return this.schoolsService.createSchoolStudent(schoolId, {
+        fullName: row.fullName,
+        matricOrAdmissionNo: row.matricOrAdmissionNo,
+        email: row.email,
+        departmentId: deptId,
+        classId: clsId,
+        level: row.level || row.className || '100L',
+        age: row.age,
+        guardianName: row.guardianName,
+        guardianRelationship: row.guardianRelationship,
+        guardianEmail: row.guardianEmail,
+        guardianPhone: row.guardianPhone,
+      });
+    };
+    const res = await this.runWithOneRetry(attempt, 'STUDENTS', row, index, 'Failed to create student', failedRows);
+    if (res) slips.push(res.credentialSlip);
+    return false;
+  }
+
+  /** Creates (or recognises) one teacher. Returns true when progress must be saved right away. */
+  private async processStaffRow(
+    schoolId: string,
+    school: { name: string; schoolCode: string | null },
+    row: Record<string, any>,
+    index: number,
+    slips: any[],
+    failedRows: BulkImportFailedRow[],
+  ): Promise<boolean> {
+    const fullName = String(row.fullName || '').trim();
+    if (!fullName) {
+      failedRows.push(this.failedRow('STAFF', row, index, 'Full name is required.', false));
+      return false;
+    }
+    const staffId = row.staffId ? String(row.staffId).trim() : undefined;
+    const email = row.email ? String(row.email).trim() : undefined;
+    const identifiable = Boolean(staffId || email);
+
+    if (identifiable) {
+      const existing = await this.schoolsService.findExistingImportedStaff(schoolId, staffId, email, fullName);
+      if (existing) {
+        const key = String(existing.staffId || '').toUpperCase();
+        if (key && slips.some((s) => String(s?.staffId || '').toUpperCase() === key)) {
+          failedRows.push(
+            this.failedRow('STAFF', row, index, `"${staffId || email}" appears more than once in this file.`, false),
+          );
+          return false;
+        }
+        const existingEmail = existing.user?.email || null;
+        const hasEmail = Boolean(existingEmail) && !isInternalEmail(existingEmail);
+        slips.push({
+          fullName: existing.user?.fullName || fullName,
+          title: existing.title,
+          role: existing.user?.role || 'TEACHER',
+          staffId: existing.staffId,
+          loginId: existing.user?.loginId || existing.staffId,
+          email: hasEmail ? existingEmail : null,
+          hasEmail,
+          initialPassword: ALREADY_EXISTS_PASSWORD,
+          schoolName: school.name,
+          schoolCode: school.schoolCode,
+          generatedAt: new Date().toISOString(),
+          alreadyExisted: true,
+        });
+        return false;
+      }
+    }
+
+    const attempt = () =>
+      this.schoolsService.createSchoolStaff(schoolId, {
+        fullName,
+        role: 'TEACHER',
+        email,
+        phoneNumber: row.phoneNumber ? String(row.phoneNumber) : undefined,
+        staffId,
+        title: row.title ? String(row.title) : undefined,
+        gender: row.gender ? String(row.gender) : undefined,
+        employmentType: row.employmentType ? String(row.employmentType) : undefined,
+      });
+    const res = await this.runWithOneRetry(attempt, 'STAFF', row, index, 'Could not add this teacher.', failedRows);
+    if (res) slips.push(res.credentialSlip);
+    // A teacher with no staff ID or email gets a generated ID and can't be matched again: save now.
+    return !identifiable && Boolean(res);
+  }
+
+  /** Runs a create once more after a short pause on transient errors; records the failure. */
+  private async runWithOneRetry<T>(
+    attempt: () => Promise<T>,
+    kind: BulkImportKind,
+    row: Record<string, any>,
+    index: number,
+    fallbackMessage: string,
+    failedRows: BulkImportFailedRow[],
+  ): Promise<T | null> {
+    try {
+      return await attempt();
+    } catch (err: any) {
+      if (!isRetryableImportError(err)) {
+        failedRows.push(this.failedRow(kind, row, index, errorMessageOf(err, fallbackMessage), false));
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        return await attempt();
+      } catch (retryErr: any) {
+        failedRows.push(
+          this.failedRow(
+            kind,
+            row,
+            index,
+            errorMessageOf(retryErr, fallbackMessage),
+            isRetryableImportError(retryErr),
+          ),
+        );
+        return null;
+      }
+    }
   }
 
   private notifyActor(
@@ -703,10 +850,11 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
     }
     const body = `${parts.join(' · ')}. Open to view details${job.createdCount > 0 ? ', print login slips' : ''}${job.failedCount > 0 ? ' or retry failed rows' : ''}.`;
 
+    // Mobile-style route like other school-admin notifications; the web maps /schoolAdmin/* paths.
     const deepLink =
       job.kind === 'STAFF'
-        ? `/school-admin/staff?importJob=${encodeURIComponent(job.id)}`
-        : `/school-admin/students?importJob=${encodeURIComponent(job.id)}`;
+        ? `/schoolAdmin/staff?importJob=${encodeURIComponent(job.id)}`
+        : `/schoolAdmin/students?importJob=${encodeURIComponent(job.id)}`;
 
     void this.notifications
       .dispatchNotification({
@@ -731,33 +879,43 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
       .catch(() => undefined);
   }
 
-  private async expireOldSlips(schoolId: string) {
+  /** Daily sweep: wipe temporary-password slips older than the retention window, in every school. */
+  @Cron('20 3 * * *', { timeZone: 'Africa/Lagos', name: 'bulk-import-slip-expiry' })
+  async expireOldSlips() {
     const expiryCutoff = new Date(Date.now() - SLIP_RETENTION_MS);
-    await this.prisma.schoolBulkImportJob
-      .updateMany({
+    try {
+      const res = await this.prisma.schoolBulkImportJob.updateMany({
         where: {
-          schoolId,
           finishedAt: { lt: expiryCutoff },
           slipsJson: { not: Prisma.DbNull },
         },
         data: { slipsJson: Prisma.DbNull },
-      })
-      .catch(() => undefined);
+      });
+      if (res.count) this.logger.log(`Wiped expired login slips from ${res.count} bulk import job(s)`);
+    } catch (err: any) {
+      this.logger.warn(`Bulk import slip expiry sweep failed: ${err?.message}`);
+    }
   }
 
-  async listJobs(schoolId: string, kind?: string) {
-    await this.expireOldSlips(schoolId);
+  // ---------------------------------------------------------------------------
+  // Read / retry
+  // ---------------------------------------------------------------------------
+
+  async listJobs(schoolId: string, kind: string | undefined, allowedKinds: BulkImportKind[]) {
     const since = new Date(Date.now() - LIST_WINDOW_MS);
     const upperKind = kind ? String(kind).toUpperCase() : '';
-    const where: Prisma.SchoolBulkImportJobWhereInput = {
-      schoolId,
-      createdAt: { gte: since },
-      ...(upperKind === 'STUDENTS' || upperKind === 'STAFF' ? { kind: upperKind } : {}),
-    };
+    const requested: BulkImportKind[] =
+      upperKind === 'STUDENTS' || upperKind === 'STAFF' ? [upperKind] : ['STUDENTS', 'STAFF'];
+    const kinds = requested.filter((k) => allowedKinds.includes(k));
+    if (!kinds.length) {
+      if (requested.length === 1) throw this.permissionDenied(requested[0]);
+      return { success: true, jobs: [], runningCount: 0 };
+    }
     const jobs = await this.prisma.schoolBulkImportJob.findMany({
-      where,
+      where: { schoolId, createdAt: { gte: since }, kind: { in: kinds } },
       orderBy: { createdAt: 'desc' },
       take: 20,
+      select: { ...SUMMARY_SELECT, slipsJson: true },
     });
     return {
       success: true,
@@ -767,7 +925,6 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getJobDetail(schoolId: string, jobId: string) {
-    await this.expireOldSlips(schoolId);
     const job = await this.prisma.schoolBulkImportJob.findFirst({
       where: { id: jobId, schoolId },
     });
@@ -782,6 +939,9 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
       identifier: f.identifier,
       error: f.error,
       retryable: Boolean(f.retryable),
+      // The row as submitted, so admins can correct it and retry (access already checked).
+      data: f.rowData && typeof f.rowData === 'object' ? f.rowData : null,
+      rowData: f.rowData && typeof f.rowData === 'object' ? f.rowData : null,
     }));
 
     const slipsExpired =
@@ -794,32 +954,59 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
       failedRows,
       slips,
       slipsExpired,
+      retryJobId: job.retryJobId,
     };
   }
 
+  /**
+   * Re-queues failed rows in a new job. Atomic: the rows are taken off this job's failed list in
+   * the same transaction that creates the retry job, guarded by a compare-and-set on retriedAt,
+   * so a double tap can't queue the same rows twice. `rows` replaces the input of those rows
+   * (by reported row number) before re-queuing; corrected rows are retried in either mode.
+   */
   async retryJob(
     schoolId: string,
     jobId: string,
     actorId: string,
     mode: 'RETRYABLE' | 'ALL' = 'RETRYABLE',
+    fixes?: BulkImportRetryRowFix[],
   ) {
     const job = await this.prisma.schoolBulkImportJob.findFirst({
       where: { id: jobId, schoolId },
     });
     if (!job) throw new NotFoundException('Bulk import job not found.');
     if (job.status === 'QUEUED' || job.status === 'RUNNING') {
-      throw new BadRequestException('This import is still running. Wait for it to finish before retrying.');
+      throw new ConflictException('This import is still running. Wait for it to finish before retrying.');
     }
 
     const failedRows = Array.isArray(job.failedRowsJson)
       ? (job.failedRowsJson as unknown as BulkImportFailedRow[])
       : [];
-    const chosen =
-      mode === 'ALL'
-        ? failedRows.filter((f) => f?.rowData && typeof f.rowData === 'object')
-        : failedRows.filter((f) => f?.retryable && f?.rowData && typeof f.rowData === 'object');
+
+    const fixByRow = new Map<number, Record<string, any>>();
+    for (const fix of Array.isArray(fixes) ? fixes : []) {
+      const rowNum = Number(fix?.row);
+      if (!Number.isInteger(rowNum) || !fix?.data || typeof fix.data !== 'object' || Array.isArray(fix.data)) {
+        throw new BadRequestException('Each corrected row needs a row number and its data.');
+      }
+      if (!failedRows.some((f) => f.row === rowNum)) {
+        throw new BadRequestException(`Row ${rowNum} is not in this import's failed rows.`);
+      }
+      fixByRow.set(rowNum, fix.data);
+    }
+
+    const chosen: BulkImportFailedRow[] = [];
+    const remaining: BulkImportFailedRow[] = [];
+    for (const f of failedRows) {
+      const usable = f?.rowData && typeof f.rowData === 'object';
+      const pick = usable && (mode === 'ALL' || f.retryable || fixByRow.has(f.row));
+      (pick ? chosen : remaining).push(f);
+    }
 
     if (!chosen.length) {
+      if (job.retriedAt) {
+        throw new ConflictException('These rows have already been retried. Open the retry job to see how it went.');
+      }
       throw new BadRequestException(
         mode === 'RETRYABLE'
           ? 'No retryable rows remain. Fix the listed row issues or choose Retry All Failed.'
@@ -827,10 +1014,60 @@ export class SchoolBulkImportService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const rowPayloads = chosen.map((c) => c.rowData);
-    if (job.kind === 'STAFF') {
-      return this.enqueueStaff(schoolId, actorId, rowPayloads, job.id);
-    }
-    return this.enqueueStudents(schoolId, actorId, rowPayloads, job.id);
+    // Keep the original sheet row number on every retried row.
+    const rowPayloads = chosen.map((c) => {
+      const data = fixByRow.get(c.row) ?? c.rowData;
+      return { ...data, sourceRow: c.row };
+    });
+    const kind = job.kind as BulkImportKind;
+    this.validateRows(kind, rowPayloads);
+    await this.schoolsService.assertSeatsAvailable(
+      schoolId,
+      kind === 'STAFF' ? 'staff' : 'students',
+      rowPayloads.length,
+    );
+
+    const child = await this.prisma.$transaction(async (tx) => {
+      const retryableCount = remaining.filter((f) => f.retryable).length;
+      const claimed = await tx.schoolBulkImportJob.updateMany({
+        where: {
+          id: job.id,
+          schoolId,
+          status: { in: FINISHED_STATUSES },
+          retriedAt: job.retriedAt ?? null,
+        },
+        data: {
+          retriedAt: new Date(),
+          failedRowsJson: remaining as unknown as Prisma.InputJsonValue,
+          failedCount: remaining.length,
+          retryableCount,
+        },
+      });
+      if (claimed.count === 0) {
+        throw new ConflictException('These rows are already being retried. Refresh to see the retry job.');
+      }
+      const created = await tx.schoolBulkImportJob.create({
+        data: {
+          schoolId,
+          actorId,
+          kind,
+          status: 'QUEUED',
+          totalRows: rowPayloads.length,
+          payloadJson: rowPayloads as unknown as Prisma.InputJsonValue,
+          ...(job.optionsJson ? { optionsJson: job.optionsJson as Prisma.InputJsonValue } : {}),
+          parentJobId: job.id,
+        },
+      });
+      await tx.schoolBulkImportJob.update({ where: { id: job.id }, data: { retryJobId: created.id } });
+      return created;
+    });
+
+    await this.pushToQueue(child.id);
+    this.emitProgress(child);
+    const parentAfter = await this.prisma.schoolBulkImportJob
+      .findUnique({ where: { id: job.id }, select: { ...SUMMARY_SELECT, slipsJson: true } })
+      .catch(() => null);
+    if (parentAfter) this.emitProgress(parentAfter);
+    return this.queuedResponse(child);
   }
 }

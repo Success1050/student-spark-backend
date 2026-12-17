@@ -374,7 +374,11 @@ export class SchoolsController {
     return this.schoolsService.createSchoolStaff(schoolId, dto);
   }
 
-  /** Bulk-add teachers (max 500). Body { teachers: [{ fullName, email?, phoneNumber?, staffId?, title?, gender?, employmentType? }] }. */
+  /**
+   * Bulk-add teachers (max 500). Body { teachers: [{ fullName, email?, phoneNumber?, staffId?, title?,
+   * gender?, employmentType?, sourceRow? }], background? }. background: true queues a job and returns
+   * { success, queued, jobId, job }; otherwise (older apps) imports now and returns { success, created, slips, errors }.
+   */
   @Post(':schoolId/staff/bulk-import')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
@@ -392,12 +396,17 @@ export class SchoolsController {
         title?: string;
         gender?: string;
         employmentType?: string;
+        sourceRow?: number;
       }>;
+      background?: boolean;
     },
     @CurrentUser() user: any,
   ) {
     await this.schoolAdmins.assertCanCreateStaffRole(schoolId, actorOf(user), 'TEACHER');
-    return this.bulkImports.enqueueStaff(schoolId, actorOf(user).userId, dto?.teachers || []);
+    if (dto?.background === true) {
+      return this.bulkImports.enqueueStaff(schoolId, actorOf(user).userId, dto?.teachers || []);
+    }
+    return this.schoolsService.bulkImportStaff(schoolId, { teachers: dto?.teachers || [] });
   }
 
   @Patch(':schoolId/staff/:staffId')
@@ -580,6 +589,26 @@ export class SchoolsController {
     return this.schoolsService.parseStudentImportFile(schoolId, file, body);
   }
 
+  /**
+   * Classes / departments in an import file that don't exist yet, with up to 3 similar existing ones.
+   * Body { rows: [{ className?, departmentName? }] }.
+   */
+  @Post(':schoolId/students/import-preview')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @RequireAdminPermission('STUDENTS')
+  previewStudentImport(
+    @Param('schoolId') schoolId: string,
+    @Body() dto: { rows?: Array<{ className?: string; departmentName?: string; departmentCode?: string }> },
+  ) {
+    return this.schoolsService.previewStudentImport(schoolId, dto);
+  }
+
+  /**
+   * background: true queues a job ({ success, queued, jobId, job }); otherwise (older apps) imports now
+   * ({ success, totalSubmitted, createdCount, failedCount, credentialSlips, errors }).
+   * classMappings / departmentMappings: raw name as typed -> existing id or 'CREATE'.
+   */
   @Post(':schoolId/students/bulk-import')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
@@ -595,6 +624,7 @@ export class SchoolsController {
         email?: string;
         departmentId?: string;
         departmentCode?: string;
+        departmentName?: string;
         classId?: string;
         className?: string;
         level?: string;
@@ -603,47 +633,63 @@ export class SchoolsController {
         guardianRelationship?: string;
         guardianEmail?: string;
         guardianPhone?: string;
+        sourceRow?: number;
       }>;
+      background?: boolean;
+      classMappings?: Record<string, string>;
+      departmentMappings?: Record<string, string>;
     },
     @CurrentUser() user: any,
   ) {
-    return this.bulkImports.enqueueStudents(schoolId, actorOf(user).userId, dto?.students || []);
+    const mappings = { classMappings: dto?.classMappings, departmentMappings: dto?.departmentMappings };
+    if (dto?.background === true) {
+      return this.bulkImports.enqueueStudents(schoolId, actorOf(user).userId, dto?.students || [], mappings);
+    }
+    return this.schoolsService.bulkImportStudents(schoolId, { students: dto?.students || [], ...mappings });
   }
 
-  /** List recent background student/staff bulk import jobs for this school. */
+  /** List recent background bulk import jobs (only the kinds this admin may manage). */
   @Get(':schoolId/bulk-imports')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
-  listBulkImportJobs(
+  async listBulkImportJobs(
+    @Req() req: any,
     @Param('schoolId') schoolId: string,
     @Query('kind') kind?: string,
   ) {
-    return this.bulkImports.listJobs(schoolId, kind);
+    return this.bulkImports.listJobs(schoolId, kind, await this.bulkImports.allowedKinds(req));
   }
 
-  /** Get live progress, failed rows, and 24h login slips for one bulk import job. */
+  /** Live progress, failed rows and login slips (kept 7 days) for one job. Needs STUDENTS / STAFF by kind. */
   @Get(':schoolId/bulk-imports/:jobId')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
-  getBulkImportJob(
+  async getBulkImportJob(
+    @Req() req: any,
     @Param('schoolId') schoolId: string,
     @Param('jobId') jobId: string,
   ) {
+    await this.bulkImports.assertCanAccessJob(req, schoolId, jobId);
     return this.bulkImports.getJobDetail(schoolId, jobId);
   }
 
-  /** Retry failed rows from a completed/partial/failed bulk import job in a new background job. */
+  /**
+   * Retry failed rows in a new background job. Body { mode?: 'RETRYABLE' | 'ALL', rows?: [{ row, data }] }
+   * (rows replaces those rows' input first). 409 if the job is running or the rows were already retried.
+   */
   @Post(':schoolId/bulk-imports/:jobId/retry')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('RETRY_BULK_IMPORT', 'SchoolBulkImportJob')
   async retryBulkImportJob(
+    @Req() req: any,
     @Param('schoolId') schoolId: string,
     @Param('jobId') jobId: string,
-    @Body() dto: { mode?: 'RETRYABLE' | 'ALL' },
+    @Body() dto: { mode?: 'RETRYABLE' | 'ALL'; rows?: Array<{ row: number; data: Record<string, any> }> },
     @CurrentUser() user: any,
   ) {
-    const detail = await this.bulkImports.getJobDetail(schoolId, jobId);
-    if (detail.job.kind === 'STAFF') {
+    const kind = await this.bulkImports.assertCanAccessJob(req, schoolId, jobId);
+    if (kind === 'STAFF') {
       await this.schoolAdmins.assertCanCreateStaffRole(schoolId, actorOf(user), 'TEACHER');
     }
     return this.bulkImports.retryJob(
@@ -651,6 +697,7 @@ export class SchoolsController {
       jobId,
       actorOf(user).userId,
       dto?.mode === 'ALL' ? 'ALL' : 'RETRYABLE',
+      Array.isArray(dto?.rows) ? dto.rows : undefined,
     );
   }
 

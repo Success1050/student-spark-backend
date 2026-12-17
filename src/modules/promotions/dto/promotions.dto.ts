@@ -81,6 +81,10 @@ export class ExecuteClassPromotionDto {
 
   @IsOptional()
   @IsBoolean()
+  cloneSourceSubjects?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
   autoIssueNewClassFees?: boolean;
 
   @IsOptional()
@@ -123,6 +127,10 @@ export class ExecuteSchoolRolloverDto {
   @IsOptional()
   @IsBoolean()
   autoCreateMissingClasses?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  cloneSourceSubjects?: boolean;
 
   @IsOptional()
   @IsBoolean()

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Body,
   Controller,
   Get,
@@ -44,6 +45,23 @@ export class PromotionsController {
     const schoolId = explicitSchoolId || user?.schoolId;
     if (!schoolId) {
       throw new BadRequestException('User is not assigned to an active institution.');
+    }
+    // A ?schoolId= other than the user's own school must be backed by an active membership
+    // there (super admins excepted); otherwise anyone could run another school's promotions.
+    if (explicitSchoolId && explicitSchoolId !== user?.schoolId && user?.role !== 'SUPER_ADMIN') {
+      const membership = await this.prisma.membership.findFirst({
+        where: {
+          userId,
+          schoolId: explicitSchoolId,
+          status: 'ACTIVE',
+          role: { in: ['SCHOOL_ADMIN', 'TEACHER'] },
+        },
+        select: { role: true },
+      });
+      if (!membership) {
+        throw new ForbiddenException('You do not have access to this school.');
+      }
+      return { schoolId, role: membership.role };
     }
     return { schoolId, role: user?.role || 'STUDENT' };
   }

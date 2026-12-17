@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -34,6 +35,93 @@ interface StudentAnnualComputation {
 @Injectable()
 export class PromotionsService {
   private readonly logger = new Logger(PromotionsService.name);
+  /** Per-school tail of the post-promotion invoice run, so two runs never race on the same fee structure. */
+  private readonly invoiceRunChains = new Map<string, Promise<unknown>>();
+
+  private static readonly CONCURRENT_PROMOTION_MESSAGE =
+    'This class was just promoted from another device. Refresh to see the latest.';
+
+  /**
+   * Serializes all promotion writes for a school inside the current transaction
+   * (released automatically on commit/rollback).
+   */
+  private async lockSchoolPromotions(tx: any, schoolId: string) {
+    const lockKey = `promotions:${schoolId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+  }
+
+  /** Re-checks, under the advisory lock, that none of these students was processed for the session meanwhile. */
+  private async assertNotProcessedInTx(
+    tx: any,
+    schoolId: string,
+    sessionId: string | null,
+    studentIds: string[],
+  ) {
+    if (studentIds.length === 0) return;
+    const already = await tx.promotionBatchEntry.findFirst({
+      where: {
+        studentId: { in: studentIds },
+        batch: {
+          schoolId,
+          status: 'EXECUTED',
+          ...(sessionId ? { fromSessionId: sessionId } : { fromSessionId: null }),
+        },
+      },
+      select: { id: true },
+    });
+    if (already) {
+      throw new ConflictException(PromotionsService.CONCURRENT_PROMOTION_MESSAGE);
+    }
+  }
+
+  /** Matches a student whose resolved class (same precedence as fetchActiveSchoolStudents) is still `classId`. */
+  private stillInSourceClassWhere(classId: string) {
+    return {
+      NOT: { studentProfile: { is: { academicStatus: 'GRADUATED' } } },
+      OR: [
+        { studentProfile: { is: { classId } } },
+        { classId, studentProfile: { is: { classId: null } } },
+        { classId, studentProfile: { is: null } },
+        {
+          classId: null,
+          studentProfile: { is: { classId: null } },
+          classEnrollments: { some: { classId } },
+        },
+      ],
+    };
+  }
+
+  /**
+   * Moves students' User.classId only if they are still in the source class; aborts the whole
+   * transaction with a 409 when another device moved any of them first.
+   */
+  private async guardedMoveUsers(
+    tx: any,
+    schoolId: string,
+    sourceClassId: string,
+    studentIds: string[],
+    destClassId: string | null,
+  ) {
+    if (studentIds.length === 0) return;
+    const res = await tx.user.updateMany({
+      where: { id: { in: studentIds }, schoolId, ...this.stillInSourceClassWhere(sourceClassId) },
+      data: { classId: destClassId },
+    });
+    if (res.count !== studentIds.length) {
+      throw new ConflictException(PromotionsService.CONCURRENT_PROMOTION_MESSAGE);
+    }
+  }
+
+  private runInvoiceSerialized<T>(schoolId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.invoiceRunChains.get(schoolId) || Promise.resolve();
+    const next = prev.catch(() => undefined).then(fn);
+    const tail = next.catch(() => undefined);
+    this.invoiceRunChains.set(schoolId, tail);
+    void tail.then(() => {
+      if (this.invoiceRunChains.get(schoolId) === tail) this.invoiceRunChains.delete(schoolId);
+    });
+    return next;
+  }
 
   constructor(
     private readonly prisma: PrismaService,
@@ -231,6 +319,111 @@ export class PromotionsService {
       });
   }
 
+  /**
+   * Executed promotion state for a session. Pass `scope` to restrict the scan to a single class
+   * (its current students + entries that left from it) instead of the whole school.
+   */
+  private async getSessionExecutedPromotionState(
+    schoolId: string,
+    sessionId: string | null,
+    scope?: { classId: string; studentIds: string[] },
+  ) {
+    const entries = await this.prisma.promotionBatchEntry.findMany({
+      where: {
+        batch: {
+          schoolId,
+          status: 'EXECUTED',
+          ...(sessionId ? { fromSessionId: sessionId } : { fromSessionId: null }),
+        },
+        ...(scope
+          ? {
+              OR: [
+                { fromClassId: scope.classId },
+                ...(scope.studentIds.length > 0 ? [{ studentId: { in: scope.studentIds } }] : []),
+              ],
+            }
+          : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        studentId: true,
+        fromClassId: true,
+        toClassId: true,
+        decision: true,
+        batchId: true,
+        batch: {
+          select: {
+            id: true,
+            createdAt: true,
+            canUndoUntil: true,
+          },
+        },
+      },
+    });
+
+    const now = new Date();
+    const processedStudentMap = new Map<
+      string,
+      {
+        batchId: string;
+        decision: string;
+        fromClassId: string | null;
+        toClassId: string | null;
+        executedAt: Date;
+        canUndo: boolean;
+      }
+    >();
+    const processedClassBatchMap = new Map<
+      string,
+      {
+        batchId: string;
+        executedAt: Date;
+        canUndo: boolean;
+        totalProcessed: number;
+        promotedCount: number;
+        repeatedCount: number;
+        graduatedCount: number;
+      }
+    >();
+
+    for (const e of entries) {
+      const canUndo = Boolean(e.batch.canUndoUntil && e.batch.canUndoUntil > now);
+      if (!processedStudentMap.has(e.studentId)) {
+        processedStudentMap.set(e.studentId, {
+          batchId: e.batchId,
+          decision: e.decision,
+          fromClassId: e.fromClassId,
+          toClassId: e.toClassId,
+          executedAt: e.batch.createdAt,
+          canUndo,
+        });
+      }
+      if (!e.fromClassId) continue;
+      // Counts are per class (from this class's entries in its latest batch), not the batch's
+      // school-wide totals, so a rollover card doesn't show every class's numbers.
+      let classBatch = processedClassBatchMap.get(e.fromClassId);
+      if (!classBatch) {
+        classBatch = {
+          batchId: e.batchId,
+          executedAt: e.batch.createdAt,
+          canUndo,
+          totalProcessed: 0,
+          promotedCount: 0,
+          repeatedCount: 0,
+          graduatedCount: 0,
+        };
+        processedClassBatchMap.set(e.fromClassId, classBatch);
+      }
+      if (classBatch.batchId !== e.batchId) continue;
+      classBatch.totalProcessed++;
+      if (e.decision === 'GRADUATED') classBatch.graduatedCount++;
+      else if (e.decision === 'REPEATED') classBatch.repeatedCount++;
+      else classBatch.promotedCount++;
+    }
+
+    return { sessionId, processedStudentMap, processedClassBatchMap };
+  }
+
   // ============================================================================
   // 1. OVERVIEW: ALL CLASSES SORTED TOP-DOWN WITH LADDER MAPPING & AUTO-TAGS
   // ============================================================================
@@ -281,6 +474,7 @@ export class PromotionsService {
           departmentId: true,
           formTeacherId: true,
           department: { select: { id: true, name: true, code: true } },
+          subjects: { select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 12 },
           _count: { select: { subjects: true } },
         },
         orderBy: { name: 'asc' },
@@ -373,15 +567,19 @@ export class PromotionsService {
         : allClasses;
 
     const studentClassIdMap = new Map(activeStudents.map((s) => [s.id, s.resolvedClassId]));
-    const annualMetrics = await this.computeStudentAnnualMetrics(
-      schoolId,
-      activeStudents.map((s) => s.id),
-      activeSession?.terms || [],
-      passMark,
-      trialMark,
-      isGraduatingClassMap,
-      studentClassIdMap,
-    );
+    const [annualMetrics, executedState] = await Promise.all([
+      this.computeStudentAnnualMetrics(
+        schoolId,
+        activeStudents.map((s) => s.id),
+        activeSession?.terms || [],
+        passMark,
+        trialMark,
+        isGraduatingClassMap,
+        studentClassIdMap,
+      ),
+      this.getSessionExecutedPromotionState(schoolId, activeSession?.id || null),
+    ]);
+    const { processedStudentMap, processedClassBatchMap } = executedState;
 
     // Group students by classId
     const studentsByClass = new Map<string, typeof activeStudents>();
@@ -396,6 +594,15 @@ export class PromotionsService {
       .map((cls) => {
         const prog = progressionMap.get(cls.id)!;
         const targetClass = findMatchingTargetClass(allClasses, prog.nextClassName, cls.departmentId);
+        const fullTargetClass = targetClass
+          ? allClasses.find((x) => x.id === targetClass.id) || null
+          : null;
+        // Compare stable stage keys (not display labels: boundary years like JSS 3 carry "Junior Secondary → SSS")
+        const targetStageKey =
+          !prog.isGraduatingClass && prog.nextClassName
+            ? resolveClassProgression(prog.nextClassName, allClassNames, isTertiary).stageKey
+            : null;
+        const isStageTransition = Boolean(targetStageKey && targetStageKey !== prog.stageKey);
         const roster = studentsByClass.get(cls.id) || [];
         const review = reviewMap.get(cls.id) || null;
         const teacherExceptions = (review?.exceptionsJson as Record<string, any>) || {};
@@ -406,12 +613,24 @@ export class PromotionsService {
         let graduatedStudentsCount = 0;
         let arrearsStudentsCount = 0;
         let totalArrearsKobo = 0;
+        let alreadyProcessedCount = 0;
+        const previewStudents: Array<{
+          studentId: string;
+          fullName: string;
+          loginId: string;
+          avatarUrl: string | null;
+          annualAverage: number | null;
+          suggestedDecision: 'PROMOTED' | 'ON_TRIAL' | 'REPEATED' | 'GRADUATED';
+          alreadyProcessedInSession: boolean;
+        }> = [];
 
         for (const student of roster) {
           const metric = annualMetrics.get(student.id);
           const override = teacherExceptions[student.id];
           const effectiveDecision =
             override?.decision || metric?.autoDecision || (prog.isGraduatingClass ? 'GRADUATED' : 'PROMOTED');
+          const alreadyProcessedInSession = processedStudentMap.has(student.id);
+          if (alreadyProcessedInSession) alreadyProcessedCount++;
 
           if (effectiveDecision === 'GRADUATED') graduatedStudentsCount++;
           else if (effectiveDecision === 'ON_TRIAL') onTrialCount++;
@@ -423,7 +642,26 @@ export class PromotionsService {
             arrearsStudentsCount++;
             totalArrearsKobo += arr.totalKobo;
           }
+
+          if (previewStudents.length < 5) {
+            previewStudents.push({
+              studentId: student.id,
+              fullName: student.fullName || 'Student',
+              loginId: student.studentProfile?.matricOrAdmissionNo || student.loginId || '',
+              avatarUrl: student.avatarUrl || null,
+              annualAverage: metric?.annualAverage ?? null,
+              suggestedDecision: effectiveDecision,
+              alreadyProcessedInSession,
+            });
+          }
         }
+
+        const unprocessedStudentCount = Math.max(0, roster.length - alreadyProcessedCount);
+        const lastPromotionBatch = processedClassBatchMap.get(cls.id) || null;
+        const alreadyPromotedInSession = Boolean(
+          (lastPromotionBatch && unprocessedStudentCount === 0) ||
+            (roster.length > 0 && unprocessedStudentCount === 0),
+        );
 
         return {
           classId: cls.id,
@@ -432,13 +670,24 @@ export class PromotionsService {
           departmentName: cls.department?.name || null,
           subjectsCount: cls._count.subjects,
           studentCount: roster.length,
+          alreadyPromotedInSession,
+          alreadyProcessedCount,
+          unprocessedStudentCount,
+          lastPromotionBatch,
+          previewStudents,
           ladderRank: prog.ladderRank,
           stageLabel: prog.stageLabel,
           isGraduatingClass: prog.isGraduatingClass,
+          isStageTransition,
           suggestedNextClassName: prog.nextClassName,
           suggestedNextLevelCode: prog.nextLevelCode,
-          existingTargetClass: targetClass
-            ? { id: targetClass.id, name: targetClass.name }
+          existingTargetClass: fullTargetClass
+            ? {
+                id: fullTargetClass.id,
+                name: fullTargetClass.name,
+                subjectsCount: fullTargetClass._count.subjects,
+                subjectNames: fullTargetClass.subjects.map((s) => s.name),
+              }
             : null,
           willAutoCreateTarget: !prog.isGraduatingClass && !!prog.nextClassName && !targetClass,
           summary: {
@@ -518,6 +767,8 @@ export class PromotionsService {
       passMarkPercent?: number;
       trialMarkPercent?: number;
     },
+    /** Rollover passes the session's executed state, computed once, to avoid a school-wide scan per class. */
+    precomputedExecutedState?: Awaited<ReturnType<PromotionsService['getSessionExecutedPromotionState']>>,
   ) {
     const passMark = Number.isFinite(Number(query?.passMarkPercent))
       ? Number(query!.passMarkPercent)
@@ -533,7 +784,16 @@ export class PromotionsService {
       }),
       this.prisma.schoolClass.findMany({
         where: { schoolId },
-        select: { id: true, name: true, levelCode: true, departmentId: true, formTeacherId: true },
+        select: {
+          id: true,
+          name: true,
+          levelCode: true,
+          departmentId: true,
+          formTeacherId: true,
+          department: { select: { id: true, name: true } },
+          subjects: { select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 12 },
+          _count: { select: { subjects: true } },
+        },
         orderBy: { name: 'asc' },
       }),
       this.prisma.academicSession.findMany({
@@ -559,11 +819,19 @@ export class PromotionsService {
       allClasses.map((c) => c.name),
       isTertiary,
     );
-    const defaultTargetClass = findMatchingTargetClass(
+    const defaultTargetClassMatch = findMatchingTargetClass(
       allClasses,
       prog.nextClassName,
       sourceClass.departmentId,
     );
+    const defaultTargetClass = defaultTargetClassMatch
+      ? allClasses.find((c) => c.id === defaultTargetClassMatch.id) || null
+      : null;
+    const nextStageKey =
+      !prog.isGraduatingClass && prog.nextClassName
+        ? resolveClassProgression(prog.nextClassName, allClasses.map((c) => c.name), isTertiary).stageKey
+        : null;
+    const isStageTransition = Boolean(nextStageKey && nextStageKey !== prog.stageKey);
 
     const activeSession =
       (query?.sessionId ? sessions.find((s) => s.id === query.sessionId) : null) ||
@@ -572,7 +840,7 @@ export class PromotionsService {
       null;
 
     const studentIds = roster.map((s) => s.id);
-    const [annualMetrics, unpaidInvoiceGroups] = await Promise.all([
+    const [annualMetrics, unpaidInvoiceGroups, executedState] = await Promise.all([
       this.computeStudentAnnualMetrics(
         schoolId,
         studentIds,
@@ -595,7 +863,15 @@ export class PromotionsService {
             _count: { id: true },
           })
         : Promise.resolve([]),
+      precomputedExecutedState &&
+      precomputedExecutedState.sessionId === (activeSession?.id || null)
+        ? Promise.resolve(precomputedExecutedState)
+        : this.getSessionExecutedPromotionState(schoolId, activeSession?.id || null, {
+            classId,
+            studentIds,
+          }),
     ]);
+    const { processedStudentMap, processedClassBatchMap } = executedState;
 
     const arrearsMap = new Map(
       unpaidInvoiceGroups.map((g) => [
@@ -615,6 +891,7 @@ export class PromotionsService {
         metric?.autoDecision || (prog.isGraduatingClass ? 'GRADUATED' : 'PROMOTED');
       const suggestedDecision = teacherOverride?.decision || autoDecision;
       const arr = arrearsMap.get(student.id);
+      const prev = processedStudentMap.get(student.id) || null;
 
       return {
         studentId: student.id,
@@ -632,8 +909,17 @@ export class PromotionsService {
         overrideTargetClassId: teacherOverride?.targetClassId || null,
         unpaidArrearsKobo: arr?.totalKobo || 0,
         unpaidInvoicesCount: arr?.count || 0,
+        alreadyProcessedInSession: Boolean(prev),
+        lastDecisionInSession: prev?.decision || null,
       };
     });
+
+    const unprocessedStudentCount = students.filter((s) => !s.alreadyProcessedInSession).length;
+    const lastPromotionBatch = processedClassBatchMap.get(classId) || null;
+    const alreadyPromotedInSession = Boolean(
+      (lastPromotionBatch && unprocessedStudentCount === 0) ||
+        (students.length > 0 && unprocessedStudentCount === 0),
+    );
 
     return {
       sourceClass: {
@@ -643,11 +929,17 @@ export class PromotionsService {
         stageLabel: prog.stageLabel,
         isGraduatingClass: prog.isGraduatingClass,
       },
+      isStageTransition,
+      alreadyPromotedInSession,
+      unprocessedStudentCount,
+      lastPromotionBatch,
       defaultTarget: {
         classId: defaultTargetClass?.id || null,
         className: defaultTargetClass?.name || prog.nextClassName,
         levelCode: defaultTargetClass?.levelCode || prog.nextLevelCode,
         willAutoCreate: !prog.isGraduatingClass && !!prog.nextClassName && !defaultTargetClass,
+        subjectsCount: defaultTargetClass?._count.subjects ?? 0,
+        subjectNames: defaultTargetClass ? defaultTargetClass.subjects.map((s) => s.name) : [],
       },
       session: activeSession ? { id: activeSession.id, name: activeSession.name } : null,
       passMarkPercent: passMark,
@@ -662,7 +954,15 @@ export class PromotionsService {
         : null,
       availableTargetClasses: allClasses
         .filter((c) => c.id !== classId)
-        .map((c) => ({ id: c.id, name: c.name, levelCode: c.levelCode })),
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          levelCode: c.levelCode,
+          departmentId: c.departmentId,
+          departmentName: c.department?.name || null,
+          subjectsCount: c._count.subjects,
+          subjectNames: c.subjects.map((s) => s.name),
+        })),
       students,
     };
   }
@@ -774,14 +1074,15 @@ export class PromotionsService {
     },
     targetClassName: string,
     nextLevelCode: string | null,
-  ): Promise<{ id: string; name: string; levelCode: string | null; created: boolean }> {
+    cloneSourceSubjects = true,
+  ): Promise<{ id: string; name: string; levelCode: string | null; departmentId: string | null; created: boolean }> {
     const cleanTarget = targetClassName.trim().replace(/\s+/g, ' ');
     const existing = await tx.schoolClass.findFirst({
       where: {
         schoolId,
         name: { equals: cleanTarget, mode: 'insensitive' },
       },
-      select: { id: true, name: true, levelCode: true },
+      select: { id: true, name: true, levelCode: true, departmentId: true },
     });
 
     if (existing) {
@@ -798,33 +1099,35 @@ export class PromotionsService {
         inviteCode,
         minAttendancePercent: sourceClass.minAttendancePercent ?? 75,
       },
-      select: { id: true, name: true, levelCode: true },
+      select: { id: true, name: true, levelCode: true, departmentId: true },
     });
 
-    // Clone standard subject slots from the source class so teachers have zero setup friction
-    const sourceSubjects = await tx.schoolSubject.findMany({
-      where: { schoolId, classId: sourceClass.id },
-      select: {
-        name: true,
-        courseCode: true,
-        creditUnits: true,
-        departmentId: true,
-        minAttendancePercent: true,
-      },
-    });
-
-    if (sourceSubjects.length > 0) {
-      await tx.schoolSubject.createMany({
-        data: sourceSubjects.map((subj: any) => ({
-          schoolId,
-          classId: createdClass.id,
-          departmentId: subj.departmentId || sourceClass.departmentId || null,
-          name: subj.name,
-          courseCode: subj.courseCode,
-          creditUnits: subj.creditUnits,
-          minAttendancePercent: subj.minAttendancePercent ?? 75.0,
-        })),
+    if (cloneSourceSubjects) {
+      // Clone standard subject slots from the source class when staying within the same curriculum stage
+      const sourceSubjects = await tx.schoolSubject.findMany({
+        where: { schoolId, classId: sourceClass.id },
+        select: {
+          name: true,
+          courseCode: true,
+          creditUnits: true,
+          departmentId: true,
+          minAttendancePercent: true,
+        },
       });
+
+      if (sourceSubjects.length > 0) {
+        await tx.schoolSubject.createMany({
+          data: sourceSubjects.map((subj: any) => ({
+            schoolId,
+            classId: createdClass.id,
+            departmentId: subj.departmentId || sourceClass.departmentId || null,
+            name: subj.name,
+            courseCode: subj.courseCode,
+            creditUnits: subj.creditUnits,
+            minAttendancePercent: subj.minAttendancePercent ?? 75.0,
+          })),
+        });
+      }
     }
 
     return { ...createdClass, created: true };
@@ -943,6 +1246,13 @@ export class PromotionsService {
       throw new BadRequestException('There are no active students in this class to promote.');
     }
 
+    const eligibleStudents = preview.students.filter((s) => !s.alreadyProcessedInSession);
+    if (preview.alreadyPromotedInSession || eligibleStudents.length === 0) {
+      throw new ConflictException(
+        `${preview.sourceClass.name} has already been promoted for this session. Undo the previous batch in Rollover History first if you need to re-run it.`,
+      );
+    }
+
     const sourceClassFull = await this.prisma.schoolClass.findFirst({
       where: { id: dto.classId, schoolId },
       select: {
@@ -961,12 +1271,14 @@ export class PromotionsService {
 
     const allSchoolClasses = await this.prisma.schoolClass.findMany({
       where: { schoolId },
-      select: { id: true, name: true, levelCode: true },
+      select: { id: true, name: true, levelCode: true, departmentId: true },
     });
     const classLookup = new Map(allSchoolClasses.map((c) => [c.id, c]));
 
     const autoCreate = dto.autoCreateTargetClass !== false;
     const forceGraduating = !!dto.markAsGraduating;
+    const shouldCloneSubjects =
+      dto.cloneSourceSubjects !== undefined ? dto.cloneSourceSubjects : !preview.isStageTransition;
 
     // Resolve default destination info
     let defaultTargetClassId = dto.targetClassId || preview.defaultTarget.classId || null;
@@ -991,6 +1303,15 @@ export class PromotionsService {
 
     const txResult = await this.prisma.$transaction(
       async (tx) => {
+        // Serialize concurrent executions (another device / double tap) and re-check under the lock
+        await this.lockSchoolPromotions(tx, schoolId);
+        await this.assertNotProcessedInTx(
+          tx,
+          schoolId,
+          preview.session?.id || null,
+          eligibleStudents.map((s) => s.studentId),
+        );
+
         let autoCreatedClassesCount = 0;
 
         // Auto-create primary destination class if needed
@@ -1006,12 +1327,14 @@ export class PromotionsService {
             sourceClassFull,
             defaultTargetClassName,
             preview.defaultTarget.levelCode,
+            shouldCloneSubjects,
           );
           defaultTargetClassId = ensured.id;
           classLookup.set(ensured.id, {
             id: ensured.id,
             name: ensured.name,
             levelCode: ensured.levelCode,
+            departmentId: ensured.departmentId,
           });
           if (ensured.created) autoCreatedClassesCount++;
         }
@@ -1039,10 +1362,10 @@ export class PromotionsService {
 
         const entryRows: any[] = [];
         const enrollmentCreates: Array<{ classId: string; studentId: string }> = [];
-        const groupedMoves = new Map<string, { studentIds: string[]; level: string }>();
+        const groupedMoves = new Map<string, { studentIds: string[]; level: string; departmentId?: string | null }>();
         const graduatedIds: string[] = [];
 
-        for (const student of preview.students) {
+        for (const student of eligibleStudents) {
           const override = overrideMap.get(student.studentId);
           let decision: 'PROMOTED' | 'ON_TRIAL' | 'REPEATED' | 'GRADUATED' =
             override?.decision ||
@@ -1080,12 +1403,14 @@ export class PromotionsService {
                 sourceClassFull,
                 override.targetClassName,
                 null,
+                shouldCloneSubjects,
               );
               resolvedDestId = ensured.id;
               classLookup.set(ensured.id, {
                 id: ensured.id,
                 name: ensured.name,
                 levelCode: ensured.levelCode,
+                departmentId: ensured.departmentId,
               });
               if (ensured.created) autoCreatedClassesCount++;
             }
@@ -1107,7 +1432,11 @@ export class PromotionsService {
               destinationClassIdsUsed.add(resolvedDestId);
 
               if (!groupedMoves.has(resolvedDestId)) {
-                groupedMoves.set(resolvedDestId, { studentIds: [], level: toLevel });
+                groupedMoves.set(resolvedDestId, {
+                  studentIds: [],
+                  level: toLevel,
+                  departmentId: destInfo?.departmentId ?? null,
+                });
               }
               groupedMoves.get(resolvedDestId)!.studentIds.push(student.studentId);
               enrollmentCreates.push({ classId: resolvedDestId, studentId: student.studentId });
@@ -1141,15 +1470,13 @@ export class PromotionsService {
 
         // Batch-execute student updates per target class (fast, minimal round-trips)
         for (const [destClassId, group] of groupedMoves.entries()) {
-          await tx.user.updateMany({
-            where: { id: { in: group.studentIds } },
-            data: { classId: destClassId },
-          });
+          await this.guardedMoveUsers(tx, schoolId, sourceClassFull.id, group.studentIds, destClassId);
           await tx.studentProfile.updateMany({
             where: { userId: { in: group.studentIds } },
             data: {
               classId: destClassId,
               level: group.level,
+              ...(group.departmentId ? { departmentId: group.departmentId } : {}),
               academicStatus: 'ACTIVE',
               graduatedAt: null,
             },
@@ -1164,10 +1491,7 @@ export class PromotionsService {
         }
 
         if (graduatedIds.length > 0) {
-          await tx.user.updateMany({
-            where: { id: { in: graduatedIds } },
-            data: { classId: null },
-          });
+          await this.guardedMoveUsers(tx, schoolId, sourceClassFull.id, graduatedIds, null);
           await tx.studentProfile.updateMany({
             where: { userId: { in: graduatedIds } },
             data: {
@@ -1207,13 +1531,17 @@ export class PromotionsService {
     // Post-transaction: auto-issue approved new class fee invoices while keeping previous arrears intact
     let generatedInvoicesCount = 0;
     if (dto.autoIssueNewClassFees !== false && destinationClassIdsUsed.size > 0) {
-      generatedInvoicesCount = await this.issueNewClassInvoicesForBatch(
-        schoolId,
-        txResult.id,
-        Array.from(destinationClassIdsUsed),
-        promotedStudentIdsForNotification
-          .filter((s) => s.decision !== 'GRADUATED')
-          .map((s) => s.studentId),
+      // Runs once per committed batch (a duplicate execution now 409s inside the tx above);
+      // serialized per school so concurrent batches can't double-issue on a shared fee structure.
+      generatedInvoicesCount = await this.runInvoiceSerialized(schoolId, () =>
+        this.issueNewClassInvoicesForBatch(
+          schoolId,
+          txResult.id,
+          Array.from(destinationClassIdsUsed),
+          promotedStudentIdsForNotification
+            .filter((s) => s.decision !== 'GRADUATED')
+            .map((s) => s.studentId),
+        ),
       );
     }
 
@@ -1274,26 +1602,55 @@ export class PromotionsService {
     const targetClasses = overview.classes.filter(
       (c) =>
         c.studentCount > 0 &&
+        !c.alreadyPromotedInSession &&
+        (c.unprocessedStudentCount ?? c.studentCount) > 0 &&
         (!selectedClassSet || selectedClassSet.has(c.classId)) &&
         (c.isGraduatingClass || !!c.existingTargetClass || (dto.autoCreateMissingClasses !== false && !!c.suggestedNextClassName)),
     );
 
     if (targetClasses.length === 0) {
       throw new BadRequestException(
-        'No eligible classes with active students found for school-wide rollover.',
+        'No remaining unpromoted classes with active students found for this session. Start a new session or undo a previous batch in Rollover History first.',
       );
     }
 
-    // Snapshot every class preview BEFORE touching the DB so promoted students are NEVER double-processed
-    const previews = await Promise.all(
-      targetClasses.map((c) =>
-        this.getClassPromotionPreview(schoolId, c.classId, {
-          sessionId: dto.sessionId,
-          passMarkPercent: dto.passMarkPercent,
-          trialMarkPercent: dto.trialMarkPercent,
-        }),
-      ),
+    // Snapshot every class preview BEFORE touching the DB so promoted students are NEVER double-processed.
+    // The session's executed state is scanned once and shared; previews run with a small concurrency cap.
+    const sharedExecutedState = await this.getSessionExecutedPromotionState(
+      schoolId,
+      overview.activeSession?.id || null,
     );
+    const rawPreviews: Array<Awaited<ReturnType<typeof this.getClassPromotionPreview>>> = [];
+    const PREVIEW_CONCURRENCY = 4;
+    for (let i = 0; i < targetClasses.length; i += PREVIEW_CONCURRENCY) {
+      const chunk = await Promise.all(
+        targetClasses.slice(i, i + PREVIEW_CONCURRENCY).map((c) =>
+          this.getClassPromotionPreview(
+            schoolId,
+            c.classId,
+            {
+              sessionId: dto.sessionId,
+              passMarkPercent: dto.passMarkPercent,
+              trialMarkPercent: dto.trialMarkPercent,
+            },
+            sharedExecutedState,
+          ),
+        ),
+      );
+      rawPreviews.push(...chunk);
+    }
+    const previews = rawPreviews
+      .map((p) => ({
+        ...p,
+        students: p.students.filter((s) => !s.alreadyProcessedInSession),
+      }))
+      .filter((p) => p.students.length > 0);
+
+    if (previews.length === 0) {
+      throw new BadRequestException(
+        'All eligible students in the selected classes have already been promoted for this session.',
+      );
+    }
 
     const allSchoolClasses = await this.prisma.schoolClass.findMany({
       where: { schoolId },
@@ -1321,6 +1678,14 @@ export class PromotionsService {
 
     const txResult = await this.prisma.$transaction(
       async (tx) => {
+        await this.lockSchoolPromotions(tx, schoolId);
+        await this.assertNotProcessedInTx(
+          tx,
+          schoolId,
+          overview.activeSession?.id || null,
+          previews.flatMap((p) => p.students.map((s) => s.studentId)),
+        );
+
         let totalProcessed = 0;
         let promotedCount = 0;
         let repeatedCount = 0;
@@ -1384,8 +1749,13 @@ export class PromotionsService {
 
         const entryRows: any[] = [];
         const enrollmentCreates: Array<{ classId: string; studentId: string }> = [];
-        const groupedMoves = new Map<string, { studentIds: string[]; level: string }>();
+        // Keyed by `${sourceClassId}::${destClassId}` so each move can be guarded on its source class
+        const groupedMoves = new Map<
+          string,
+          { sourceClassId: string; destClassId: string; studentIds: string[]; level: string; departmentId?: string | null }
+        >();
         const graduatedIds: string[] = [];
+        const graduatedBySource = new Map<string, string[]>();
 
         // Process TOP-DOWN in exact ladder order
         for (const preview of previews) {
@@ -1394,6 +1764,10 @@ export class PromotionsService {
 
           let defaultTargetId = preview.defaultTarget.classId;
           const defaultTargetName = preview.defaultTarget.className;
+          const shouldCloneRolloverSubjects =
+            dto.cloneSourceSubjects !== undefined
+              ? dto.cloneSourceSubjects
+              : !preview.isStageTransition;
 
           if (
             !preview.sourceClass.isGraduatingClass &&
@@ -1407,13 +1781,14 @@ export class PromotionsService {
               sourceClass,
               defaultTargetName,
               preview.defaultTarget.levelCode,
+              shouldCloneRolloverSubjects,
             );
             defaultTargetId = ensured.id;
             classLookup.set(ensured.id, {
               id: ensured.id,
               name: ensured.name,
               levelCode: ensured.levelCode,
-              departmentId: sourceClass.departmentId,
+              departmentId: ensured.departmentId,
               minAttendancePercent: sourceClass.minAttendancePercent,
             });
             if (ensured.created) autoCreatedClassesCount++;
@@ -1441,6 +1816,8 @@ export class PromotionsService {
               toLevel = 'ALUMNI';
               toAcademicStatus = 'GRADUATED';
               graduatedIds.push(student.studentId);
+              if (!graduatedBySource.has(sourceClass.id)) graduatedBySource.set(sourceClass.id, []);
+              graduatedBySource.get(sourceClass.id)!.push(student.studentId);
             } else {
               promotedCount++;
               const destId =
@@ -1451,10 +1828,17 @@ export class PromotionsService {
               toLevel = destInfo?.levelCode || toClassName;
               destinationClassIdsUsed.add(destId);
 
-              if (!groupedMoves.has(destId)) {
-                groupedMoves.set(destId, { studentIds: [], level: toLevel });
+              const moveKey = `${sourceClass.id}::${destId}`;
+              if (!groupedMoves.has(moveKey)) {
+                groupedMoves.set(moveKey, {
+                  sourceClassId: sourceClass.id,
+                  destClassId: destId,
+                  studentIds: [],
+                  level: toLevel,
+                  departmentId: destInfo?.departmentId ?? null,
+                });
               }
-              groupedMoves.get(destId)!.studentIds.push(student.studentId);
+              groupedMoves.get(moveKey)!.studentIds.push(student.studentId);
               enrollmentCreates.push({ classId: destId, studentId: student.studentId });
             }
 
@@ -1485,17 +1869,22 @@ export class PromotionsService {
           }
         }
 
-        // Execute batched student updates
-        for (const [destClassId, group] of groupedMoves.entries()) {
-          await tx.user.updateMany({
-            where: { id: { in: group.studentIds } },
-            data: { classId: destClassId },
-          });
+        // Execute batched student updates (guarded: abort if any student already left its source class).
+        // Graduations first: top-down order means a dest class can also be another group's source.
+        for (const [sourceClassId, ids] of graduatedBySource.entries()) {
+          await this.guardedMoveUsers(tx, schoolId, sourceClassId, ids, null);
+        }
+        const movedGroups = Array.from(groupedMoves.values());
+        for (const group of movedGroups) {
+          await this.guardedMoveUsers(tx, schoolId, group.sourceClassId, group.studentIds, group.destClassId);
+        }
+        for (const group of movedGroups) {
           await tx.studentProfile.updateMany({
             where: { userId: { in: group.studentIds } },
             data: {
-              classId: destClassId,
+              classId: group.destClassId,
               level: group.level,
+              ...(group.departmentId ? { departmentId: group.departmentId } : {}),
               academicStatus: 'ACTIVE',
               graduatedAt: null,
             },
@@ -1510,10 +1899,6 @@ export class PromotionsService {
         }
 
         if (graduatedIds.length > 0) {
-          await tx.user.updateMany({
-            where: { id: { in: graduatedIds } },
-            data: { classId: null },
-          });
           await tx.studentProfile.updateMany({
             where: { userId: { in: graduatedIds } },
             data: {
@@ -1554,13 +1939,15 @@ export class PromotionsService {
 
     let generatedInvoicesCount = 0;
     if (dto.autoIssueNewClassFees !== false && destinationClassIdsUsed.size > 0) {
-      generatedInvoicesCount = await this.issueNewClassInvoicesForBatch(
-        schoolId,
-        txResult.id,
-        Array.from(destinationClassIdsUsed),
-        promotedStudentNotifications
-          .filter((s) => s.decision !== 'GRADUATED')
-          .map((s) => s.studentId),
+      generatedInvoicesCount = await this.runInvoiceSerialized(schoolId, () =>
+        this.issueNewClassInvoicesForBatch(
+          schoolId,
+          txResult.id,
+          Array.from(destinationClassIdsUsed),
+          promotedStudentNotifications
+            .filter((s) => s.decision !== 'GRADUATED')
+            .map((s) => s.studentId),
+        ),
       );
     }
 
