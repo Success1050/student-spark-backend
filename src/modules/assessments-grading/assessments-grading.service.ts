@@ -34,6 +34,11 @@ import {
   toUtcDateKey,
 } from './calculators/academic-calendar.helper.js';
 import { schoolAcademicCache } from './school-academic-cache.js';
+import {
+  assertTermRowOpen,
+  isSessionClosed,
+  pickDefaultOpenTerm,
+} from '../../common/utils/term-lock.util.js';
 
 export interface SaveGradeEntryInput {
   studentId: string;
@@ -54,6 +59,12 @@ export interface UpsertConfigInput {
   overrideSubjects?: boolean;
   resetToSchoolDefault?: boolean;
   termId?: string;
+}
+
+export interface TermFinalizationSummary {
+  classes: number;
+  subjects: number;
+  reportCards: number;
 }
 
 /** Rows per multi-row INSERT/UPDATE statement (keeps bind params well under PG's 65535). */
@@ -225,6 +236,7 @@ export class AssessmentsGradingService {
       id: s.id,
       name: s.name,
       isCurrent: s.isCurrent,
+      isClosed: isSessionClosed(s.terms),
       terms: s.terms.map((t) => ({
         id: t.id,
         name: t.name,
@@ -239,7 +251,21 @@ export class AssessmentsGradingService {
 
     const terms = formattedSessions.flatMap((s) => s.terms);
     const activeTerm = terms.find((t) => t.isCurrent) ?? terms[0];
-    return { activeTerm, terms, sessions: formattedSessions };
+    const createdAtById = new Map(
+      sessions.flatMap((s) => s.terms.map((t) => [t.id, t.createdAt] as const)),
+    );
+    const defaultTerm = pickDefaultOpenTerm(
+      terms.map((t) => ({ ...t, createdAt: createdAtById.get(t.id) ?? null })),
+    );
+    return {
+      activeTerm,
+      terms,
+      sessions: formattedSessions,
+      // Default for pickers: current term if open, else latest open enabled term.
+      defaultTermId: defaultTerm?.id ?? null,
+      // True when no term is open for work (none current+open, none enabled+open).
+      allTermsClosed: terms.length > 0 && !defaultTerm,
+    };
   }
 
   private async verifySchoolAdminAccess(userId: string, schoolId: string) {
@@ -432,6 +458,31 @@ export class AssessmentsGradingService {
       throw new NotFoundException('Academic term not found for this school.');
     }
 
+    // Finalize (compute + store) every record of the term(s) being closed
+    // BEFORE closing them. If finalization fails nothing is switched or closed.
+    let finalized: TermFinalizationSummary | null = null;
+    if (closePreviousCurrent) {
+      const toClose = await this.prisma.academicTerm.findMany({
+        where: {
+          session: { schoolId },
+          isCurrent: true,
+          isClosed: false,
+          id: { not: term.id },
+        },
+        select: { id: true, name: true },
+      });
+      for (const prev of toClose) {
+        const summary = await this.finalizeTermOrThrow(userId, schoolId, prev);
+        finalized = finalized
+          ? {
+              classes: finalized.classes + summary.classes,
+              subjects: finalized.subjects + summary.subjects,
+              reportCards: finalized.reportCards + summary.reportCards,
+            }
+          : summary;
+      }
+    }
+
     await this.prisma.$transaction(async (tx) => {
       if (closePreviousCurrent) {
         await tx.academicTerm.updateMany({
@@ -470,6 +521,7 @@ export class AssessmentsGradingService {
     const all = await this.ensureDefaultTerms(schoolId);
     return {
       ...all,
+      finalized,
       message: closePreviousCurrent
         ? `Previous term closed and active term switched to ${term.session.name} (${term.name}).`
         : `Active session set to ${term.session.name} (${term.name}).`,
@@ -509,6 +561,13 @@ export class AssessmentsGradingService {
         ? dto.isEnabled
         : term.isEnabled;
 
+    // Open -> closed: compute and store every derived record FIRST, then close.
+    // If finalization throws, the term stays open.
+    const finalized =
+      nextClosed && !term.isClosed
+        ? await this.finalizeTermOrThrow(userId, schoolId, term)
+        : null;
+
     await this.prisma.academicTerm.update({
       where: { id: term.id },
       data: {
@@ -522,16 +581,135 @@ export class AssessmentsGradingService {
     let actionLabel = 'updated';
     if (typeof dto.isClosed === 'boolean') {
       actionLabel = dto.isClosed
-        ? 'officially closed — teacher edits are now locked (School Admin only)'
-        : 'reopened for teacher editing';
+        ? 'closed. All results were calculated and stored, and records are now final'
+        : 'reopened for editing';
     } else if (typeof dto.isEnabled === 'boolean') {
       actionLabel = dto.isEnabled ? 'enabled for staff' : 'disabled';
     }
 
     return {
       ...all,
+      finalized,
       message: `${term.name} (${term.session.name}) ${actionLabel}.`,
     };
+  }
+
+  private async finalizeTermOrThrow(
+    userId: string,
+    schoolId: string,
+    term: { id: string; name: string },
+  ): Promise<TermFinalizationSummary> {
+    try {
+      return await this.finalizeTermRecords(userId, schoolId, term.id);
+    } catch (err) {
+      this.logger.error(
+        `Finalizing term ${term.id} (${term.name}) failed: ${(err as Error)?.message ?? err}`,
+        (err as Error)?.stack,
+      );
+      throw new BadRequestException(
+        `Could not calculate and store the results for ${term.name}, so it was not closed. ` +
+          `Please try again. (${(err as Error)?.message ?? 'Unknown error'})`,
+      );
+    }
+  }
+
+  /**
+   * Compute and store every derived record of a term, for every class with
+   * results (or, for the live term, with students): subject totals/positions,
+   * class broadsheet positions, TerminalReportCards (GPA/CGPA, attendance %,
+   * exam eligibility) and StudentProfile CGPA. Uses the same functions as a
+   * grade save, so it works for tertiary (GPA) and non-tertiary schools.
+   * Classes are processed one at a time to keep DB load bounded.
+   */
+  private async finalizeTermRecords(
+    userId: string,
+    schoolId: string,
+    termId: string,
+  ): Promise<TermFinalizationSummary> {
+    const { activeTerm } = await this.ensureDefaultTerms(schoolId);
+    const isLiveTerm = activeTerm?.id === termId;
+
+    const [school, gradeSubjects, gradeClasses, cardClasses, populatedClasses] =
+      await Promise.all([
+        this.prisma.school.findUnique({
+          where: { id: schoolId },
+          select: { institutionType: true },
+        }),
+        this.prisma.studentSubjectGrade.findMany({
+          where: { schoolId, termId },
+          select: { subjectId: true },
+          distinct: ['subjectId'],
+        }),
+        this.prisma.studentSubjectGrade.findMany({
+          where: { schoolId, termId },
+          select: { classId: true },
+          distinct: ['classId'],
+        }),
+        this.prisma.terminalReportCard.findMany({
+          where: { schoolId, termId },
+          select: { classId: true },
+          distinct: ['classId'],
+        }),
+        // Past terms only use the cohort that has results; the live term
+        // also covers classes that have students but no scores yet.
+        isLiveTerm
+          ? this.prisma.schoolClass.findMany({
+              where: {
+                schoolId,
+                OR: [{ studentProfiles: { some: {} } }, { students: { some: {} } }],
+              },
+              select: { id: true },
+            })
+          : Promise.resolve([] as Array<{ id: string }>),
+      ]);
+    if (!school) {
+      throw new NotFoundException('Institution not found.');
+    }
+
+    const subjectIds = gradeSubjects.map((g) => g.subjectId);
+    const subjects =
+      subjectIds.length > 0
+        ? await this.prisma.schoolSubject.findMany({
+            where: { id: { in: subjectIds }, schoolId },
+            select: { id: true, schoolId: true, classId: true },
+          })
+        : [];
+
+    // 1) Subject totals + tie-aware subject positions, one subject at a time.
+    for (const subj of subjects) {
+      const config = await this.resolveAssessmentConfig(
+        schoolId,
+        subj.id,
+        school.institutionType,
+      );
+      await this.recomputeAndRankSubjectTerm(
+        this.prisma,
+        { id: subj.id, schoolId, school: { institutionType: school.institutionType } },
+        termId,
+        config,
+      );
+    }
+
+    // 2) Class broadsheets + report cards + CGPA snapshots, one class at a time.
+    const classIds = Array.from(
+      new Set([
+        ...gradeClasses.map((c) => c.classId),
+        ...cardClasses.map((c) => c.classId),
+        ...populatedClasses.map((c) => c.id),
+      ]),
+    );
+    let reportCards = 0;
+    for (const classId of classIds) {
+      const broadsheet = await this.computeClassBroadsheetAndPositions(
+        classId,
+        termId,
+        userId,
+        { finalize: true },
+      );
+      reportCards += broadsheet.rows.length;
+    }
+
+    return { classes: classIds.length, subjects: subjects.length, reportCards };
   }
 
   private async isUserSchoolAdmin(
@@ -577,17 +755,14 @@ export class AssessmentsGradingService {
     if (!term) {
       throw new NotFoundException('Academic term not found.');
     }
+    // Closed terms are final for everyone, school admins included (they must reopen first).
+    assertTermRowOpen(term);
     if (isAdmin) {
       return { isAdmin: true };
     }
     if (!term.isEnabled && !term.isCurrent) {
       throw new ForbiddenException(
         `${term.name} has not been enabled by your School Admin yet.`,
-      );
-    }
-    if (term.isClosed) {
-      throw new ForbiddenException(
-        `${term.name} has concluded and officially closed. Only the School Admin can modify records in a closed term.`,
       );
     }
     return { isAdmin: false };
@@ -1332,9 +1507,10 @@ export class AssessmentsGradingService {
     // saved from gradingSettings, and always auto-fill daysSchoolOpened from the calendar.
     const activeTerm = await this.prisma.academicTerm.findFirst({
       where: { session: { schoolId }, isCurrent: true },
-      select: { id: true },
+      select: { id: true, isClosed: true },
     });
-    if (activeTerm && dto.reportCardMeta) {
+    // A closed term's dates are final: skip the date sync (the rest still saves).
+    if (activeTerm && !activeTerm.isClosed && dto.reportCardMeta) {
       const parsedVac =
         dto.reportCardMeta.vacationDate !== undefined
           ? this.parseFlexibleDateInput(cleanReportCardMeta.vacationDate)
@@ -1742,7 +1918,7 @@ export class AssessmentsGradingService {
           : this.isUserSchoolAdmin(userId, subject.schoolId),
       ]);
     const canEdit =
-      isAdmin || (!term.isClosed && (term.isEnabled || term.isCurrent));
+      !term.isClosed && (isAdmin || term.isEnabled || term.isCurrent);
     const config = await this.resolveAssessmentConfig(
       subject.schoolId,
       subject.id,
@@ -2024,6 +2200,7 @@ export class AssessmentsGradingService {
     classId: string,
     termId?: string,
     userId?: string,
+    opts?: { finalize?: boolean },
   ) {
     const schoolClass = await this.verifyClassAccess(userId, classId);
     const { term, terms, sessions, activeTerm } = await this.resolveTermForSchool(
@@ -2032,7 +2209,7 @@ export class AssessmentsGradingService {
     );
     const isAdmin = await this.isUserSchoolAdmin(userId, schoolClass.schoolId);
     const canEdit =
-      isAdmin || (!term.isClosed && (term.isEnabled || term.isCurrent));
+      !term.isClosed && (isAdmin || term.isEnabled || term.isCurrent);
     const config = await this.resolveAssessmentConfig(
       schoolClass.schoolId,
       undefined,
@@ -2223,7 +2400,10 @@ export class AssessmentsGradingService {
       });
     }
     const writeRows = Array.from(reportCardWrites.values());
-    if (writeRows.length > 0) {
+    // A closed term's report cards / CGPA snapshot were finalized when it was
+    // closed: reads must not overwrite them (only finalization itself writes).
+    const persistSnapshot = !term.isClosed || Boolean(opts?.finalize);
+    if (persistSnapshot && writeRows.length > 0) {
       const nowIso = new Date().toISOString();
       const ops: Prisma.PrismaPromise<number>[] = [];
       for (const chunk of chunkArray(writeRows, BULK_WRITE_CHUNK)) {
@@ -2268,18 +2448,20 @@ export class AssessmentsGradingService {
       .map((item) => {
         const rank = overallRankByStudent.get(item.student.studentId);
         const existingRc = reportCardByStudent.get(item.student.studentId);
+        // Closed term: show the stored (finalized) snapshot values.
+        const frozen = !persistSnapshot && existingRc ? existingRc : null;
         return {
           studentId: item.student.studentId,
           fullName: item.student.fullName,
           matricOrAdmissionNo: item.student.matricOrAdmissionNo,
           avatarUrl: item.student.avatarUrl,
           gradedCount: item.gradedCount,
-          totalScore: item.totalScore,
-          overallAverage: item.overallAverage,
-          overallPosition: rank?.positionNumber ?? null,
-          overallOrdinal: rank?.positionOrdinal ?? null,
-          gpa: item.gradedCount > 0 ? item.termGpaSummary.gpa : 0,
-          cgpa: item.cumulativeSummary.gpa,
+          totalScore: frozen ? frozen.totalScore : item.totalScore,
+          overallAverage: frozen ? frozen.overallAverage : item.overallAverage,
+          overallPosition: frozen ? frozen.overallPosition : (rank?.positionNumber ?? null),
+          overallOrdinal: frozen ? frozen.overallOrdinal : (rank?.positionOrdinal ?? null),
+          gpa: frozen?.gpa ?? (item.gradedCount > 0 ? item.termGpaSummary.gpa : 0),
+          cgpa: frozen?.cgpa ?? item.cumulativeSummary.gpa,
           termUnits: item.termGpaSummary.totalUnits,
           cumulativeUnits: item.cumulativeSummary.totalUnits,
           totalQualityPoints: item.termGpaSummary.totalQualityPoints,
@@ -2290,8 +2472,8 @@ export class AssessmentsGradingService {
                 item.overallAverage,
                 item.gradedCount > 0,
               ),
-          attendancePercent: item.attendancePercent,
-          examEligible: item.examEligible,
+          attendancePercent: frozen ? frozen.attendancePercent : item.attendancePercent,
+          examEligible: frozen ? frozen.examEligible : item.examEligible,
           teacherRemark: existingRc?.teacherRemark ?? null,
           principalRemark: existingRc?.principalRemark ?? null,
           published: existingRc?.published ?? false,
@@ -2825,7 +3007,7 @@ export class AssessmentsGradingService {
     );
     const isAdmin = await this.isUserSchoolAdmin(userId, schoolClass.schoolId);
     const canEdit =
-      isAdmin || (!term.isClosed && (term.isEnabled || term.isCurrent));
+      !term.isClosed && (isAdmin || term.isEnabled || term.isCurrent);
     const config = await this.resolveAssessmentConfig(
       schoolClass.schoolId,
       undefined,
@@ -4074,7 +4256,8 @@ export class AssessmentsGradingService {
     });
 
     const canEdit =
-      user.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN';
+      (user.role === 'SCHOOL_ADMIN' || user.role === 'SUPER_ADMIN') &&
+      !selectedTerm.isClosed;
 
     return {
       canEdit,
@@ -4089,10 +4272,13 @@ export class AssessmentsGradingService {
         id: s.id,
         name: s.name,
         isCurrent: s.isCurrent,
+        isClosed: isSessionClosed(s.terms),
         terms: s.terms.map((t) => ({
           id: t.id,
           name: t.name,
           isCurrent: t.isCurrent,
+          isEnabled: t.isEnabled,
+          isClosed: t.isClosed,
           createdDate: toUtcDateKey(t.createdAt),
           startDate: t.startDate ? toUtcDateKey(t.startDate) : null,
           endDate: t.endDate ? toUtcDateKey(t.endDate) : null,
@@ -4107,6 +4293,7 @@ export class AssessmentsGradingService {
         sessionId: selectedTerm.sessionId,
         sessionName: selectedTerm.sessionName,
         isCurrent: selectedTerm.isCurrent,
+        isClosed: selectedTerm.isClosed,
         createdDate: toUtcDateKey(selectedTerm.createdAt),
         startDate: selectedTerm.startDate
           ? toUtcDateKey(selectedTerm.startDate)
@@ -4141,6 +4328,7 @@ export class AssessmentsGradingService {
     if (!term) {
       throw new NotFoundException('Academic term not found for this institution.');
     }
+    assertTermRowOpen(term);
 
     const nextStart =
       dto.startDate === undefined
@@ -4217,6 +4405,7 @@ export class AssessmentsGradingService {
     if (!term) {
       throw new NotFoundException('Academic term not found for this institution.');
     }
+    assertTermRowOpen(term);
 
     const cleanTitle = String(dto.title || '').trim();
     if (!cleanTitle) {
@@ -4271,10 +4460,12 @@ export class AssessmentsGradingService {
 
     const existing = await this.prisma.schoolCalendarEvent.findFirst({
       where: { id: eventId, schoolId },
+      include: { term: { select: { name: true, isClosed: true } } },
     });
     if (!existing) {
       throw new NotFoundException('Calendar event not found.');
     }
+    assertTermRowOpen(existing.term);
 
     const nextTitle =
       dto.title !== undefined ? String(dto.title || '').trim() : existing.title;
@@ -4332,10 +4523,12 @@ export class AssessmentsGradingService {
 
     const existing = await this.prisma.schoolCalendarEvent.findFirst({
       where: { id: eventId, schoolId },
+      include: { term: { select: { name: true, isClosed: true } } },
     });
     if (!existing) {
       throw new NotFoundException('Calendar event not found.');
     }
+    assertTermRowOpen(existing.term);
 
     await this.prisma.schoolCalendarEvent.delete({
       where: { id: existing.id },

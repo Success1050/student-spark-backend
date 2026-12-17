@@ -10,6 +10,12 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { OpenAiService } from '../ai/services/openai.service.js';
 import { PdfParserService } from '../ai/services/pdf-parser.service.js';
 import { TeacherService } from './teacher.service.js';
+import {
+  assertSessionOpenForWrite,
+  assertTermOpenForWrite,
+  isSessionClosed,
+  pickDefaultOpenTerm,
+} from '../../common/utils/term-lock.util.js';
 
 export type ExamPaperStatus = 'DRAFT' | 'PENDING_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED';
 export type ExamDifficulty = 'EASY' | 'MEDIUM' | 'HARD' | 'MIXED';
@@ -156,15 +162,31 @@ export class ExamPapersService {
       if (!session) throw new BadRequestException('That session was not found in your school.');
     }
     if (!session && !term) {
-      // Default to the school's current session and term.
-      session = await this.prisma.academicSession.findFirst({
-        where: { schoolId, isCurrent: true },
-        select: { id: true, name: true },
+      // Default to the current term when it is open, otherwise the latest
+      // open enabled term (a closed term never receives new papers).
+      const allTerms = await this.prisma.academicTerm.findMany({
+        where: { session: { schoolId } },
+        select: {
+          id: true,
+          name: true,
+          sessionId: true,
+          isCurrent: true,
+          isEnabled: true,
+          isClosed: true,
+          startDate: true,
+          createdAt: true,
+          session: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'asc' },
       });
-      if (session) {
-        term = await this.prisma.academicTerm.findFirst({
-          where: { sessionId: session.id, isCurrent: true },
-          select: { id: true, name: true, sessionId: true },
+      const picked = pickDefaultOpenTerm(allTerms);
+      if (picked) {
+        term = { id: picked.id, name: picked.name, sessionId: picked.sessionId };
+        session = { id: picked.session.id, name: picked.session.name };
+      } else {
+        session = await this.prisma.academicSession.findFirst({
+          where: { schoolId, isCurrent: true },
+          select: { id: true, name: true },
         });
       }
     }
@@ -174,6 +196,12 @@ export class ExamPapersService {
       termId: term?.id || null,
       termName: term?.name || '',
     };
+  }
+
+  /** Papers tied to a closed term (or a fully closed session) are final. */
+  private async assertPeriodOpen(termId?: string | null, sessionId?: string | null) {
+    if (termId) await assertTermOpenForWrite(this.prisma, termId);
+    else if (sessionId) await assertSessionOpenForWrite(this.prisma, sessionId);
   }
 
   private emptySections(): ExamSections {
@@ -258,6 +286,7 @@ export class ExamPapersService {
       sessionName: paper.sessionName,
       termId: paper.termId,
       termName: paper.termName,
+      termIsClosed: Boolean(paper.__termIsClosed),
       title: paper.title,
       durationText: paper.durationText,
       instructions: paper.instructions,
@@ -277,6 +306,18 @@ export class ExamPapersService {
     };
   }
 
+  /** Flags papers whose term is closed (read-only in the UI). Mutations already reject closed terms. */
+  private async markTermClosed<T extends { termId?: string | null }>(rows: T[]): Promise<T[]> {
+    const ids = [...new Set(rows.map((r) => r.termId).filter((x): x is string => Boolean(x)))];
+    if (!ids.length) return rows;
+    const closed = await this.prisma.academicTerm.findMany({
+      where: { id: { in: ids }, isClosed: true },
+      select: { id: true },
+    });
+    const closedIds = new Set(closed.map((t) => t.id));
+    return rows.map((r) => ({ ...r, __termIsClosed: Boolean(r.termId && closedIds.has(r.termId)) }));
+  }
+
   private toListItem(paper: any) {
     const sections = this.normalizeSections(paper.sectionsJson);
     return {
@@ -290,6 +331,7 @@ export class ExamPapersService {
       subjectName: paper.subjectName,
       sessionName: paper.sessionName,
       termName: paper.termName,
+      termIsClosed: Boolean(paper.__termIsClosed),
       difficulty: paper.difficulty,
       objectiveCount: sections.objectives.questions.length,
       theoryCount: sections.theory.questions.length,
@@ -473,11 +515,44 @@ Return ONLY valid JSON:
         id: true,
         name: true,
         isCurrent: true,
-        terms: { select: { id: true, name: true, isCurrent: true }, orderBy: { createdAt: 'asc' } },
+        terms: {
+          select: {
+            id: true,
+            name: true,
+            isCurrent: true,
+            isEnabled: true,
+            isClosed: true,
+            startDate: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'asc' },
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
-    return { classes: Array.from(classMap.values()), sessions };
+    const defaultTerm = pickDefaultOpenTerm(sessions.flatMap((s) => s.terms));
+    const defaultSession = defaultTerm
+      ? sessions.find((s) => s.terms.some((t) => t.id === defaultTerm.id))
+      : null;
+    return {
+      classes: Array.from(classMap.values()),
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        name: s.name,
+        isCurrent: s.isCurrent,
+        isClosed: isSessionClosed(s.terms),
+        terms: s.terms.map((t) => ({
+          id: t.id,
+          name: t.name,
+          isCurrent: t.isCurrent,
+          isEnabled: t.isEnabled,
+          isClosed: t.isClosed,
+        })),
+      })),
+      defaultSessionId: defaultSession?.id ?? null,
+      defaultTermId: defaultTerm?.id ?? null,
+      allTermsClosed: !defaultTerm && sessions.some((s) => s.terms.length > 0),
+    };
   }
 
   async listTeacherPapers(userId: string, filters: { status?: string; subjectId?: string; classId?: string }) {
@@ -491,19 +566,21 @@ Return ONLY valid JSON:
       orderBy: { updatedAt: 'desc' },
       take: 200,
     });
-    return rows.map((r) => this.toListItem(r));
+    return (await this.markTermClosed(rows)).map((r) => this.toListItem(r));
   }
 
   async getTeacherPaper(userId: string, id: string) {
     const paper = await this.prisma.examPaper.findFirst({ where: { id, userId } });
     if (!paper) throw new NotFoundException('Exam paper not found.');
-    return this.toView(paper, { includeSchool: await this.schoolHeader(paper.schoolId) });
+    const [flagged] = await this.markTermClosed([paper]);
+    return this.toView(flagged, { includeSchool: await this.schoolHeader(paper.schoolId) });
   }
 
   async generate(userId: string, input: GenerateExamPaperInput) {
     const { schoolId, teacherName } = await this.teacherContext(userId);
     const subject = await this.assertTeacherSubject(userId, input.subjectId, input.classId);
     const period = await this.resolvePeriod(schoolId, input.sessionId, input.termId);
+    await this.assertPeriodOpen(period.termId, period.sessionId);
 
     const mode: ExamMode = ['OBJECTIVES', 'THEORY', 'BOTH'].includes(String(input.mode))
       ? (input.mode as ExamMode)
@@ -641,6 +718,7 @@ Return ONLY valid JSON:
   }
 
   private async applyUpdate(paper: any, input: UpdateExamPaperInput) {
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     const data: Prisma.ExamPaperUpdateInput = {};
     if (input.title !== undefined) {
       const t = cleanStr(input.title, 120);
@@ -655,6 +733,7 @@ Return ONLY valid JSON:
         input.sessionId === undefined ? paper.sessionId : input.sessionId,
         input.termId === undefined ? paper.termId : input.termId,
       );
+      await this.assertPeriodOpen(period.termId, period.sessionId);
       Object.assign(data, period);
     }
     if (input.sections !== undefined) {
@@ -674,6 +753,7 @@ Return ONLY valid JSON:
     if (!EDITABLE_BY_TEACHER.includes(paper.status as ExamPaperStatus)) {
       throw new BadRequestException('This paper has already been sent for review.');
     }
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     // A teacher may have been moved off the subject since generating the paper.
     await this.assertTeacherSubject(userId, paper.subjectId);
     const sections = this.normalizeSections(paper.sectionsJson);
@@ -703,6 +783,7 @@ Return ONLY valid JSON:
     if (paper.status !== 'PENDING_REVIEW') {
       throw new BadRequestException('Only a paper waiting for review can be withdrawn.');
     }
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     const updated = await this.prisma.examPaper.update({ where: { id }, data: { status: 'DRAFT' } });
     return this.toView(updated);
   }
@@ -713,6 +794,7 @@ Return ONLY valid JSON:
     if (!paper) throw new NotFoundException('Exam paper not found.');
     await this.assertTeacherSubject(userId, paper.subjectId);
     const period = await this.resolvePeriod(paper.schoolId);
+    await this.assertPeriodOpen(period.termId, period.sessionId);
     const copy = await this.prisma.examPaper.create({
       data: {
         schoolId: paper.schoolId,
@@ -741,6 +823,7 @@ Return ONLY valid JSON:
     if (paper.status === 'APPROVED') {
       throw new BadRequestException('Approved papers are kept as school records and cannot be deleted.');
     }
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     await this.prisma.examPaper.delete({ where: { id } });
     return { success: true };
   }
@@ -801,7 +884,13 @@ Return ONLY valid JSON:
     ]);
     const statusCounts: Record<string, number> = { PENDING_REVIEW: 0, CHANGES_REQUESTED: 0, APPROVED: 0 };
     for (const c of counts) statusCounts[c.status] = c._count._all;
-    return { items: rows.map((r) => this.toListItem(r)), total, take, skip, statusCounts };
+    return {
+      items: (await this.markTermClosed(rows)).map((r) => this.toListItem(r)),
+      total,
+      take,
+      skip,
+      statusCounts,
+    };
   }
 
   private async findSchoolPaper(schoolId: string, id: string) {
@@ -814,7 +903,8 @@ Return ONLY valid JSON:
 
   async getSchoolPaper(schoolId: string, id: string) {
     const paper = await this.findSchoolPaper(schoolId, id);
-    return this.toView(paper, { includeSchool: await this.schoolHeader(schoolId) });
+    const [flagged] = await this.markTermClosed([paper]);
+    return this.toView(flagged, { includeSchool: await this.schoolHeader(schoolId) });
   }
 
   /** Admins may fix small mistakes while reviewing. */
@@ -833,6 +923,7 @@ Return ONLY valid JSON:
     if (paper.status !== 'PENDING_REVIEW' && paper.status !== 'CHANGES_REQUESTED') {
       throw new BadRequestException('This paper is already approved.');
     }
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     const sections = this.normalizeSections(paper.sectionsJson);
     const missing = sections.objectives.questions.findIndex((q) => !q.answer);
     if (missing >= 0) {
@@ -865,6 +956,7 @@ Return ONLY valid JSON:
     const paper = await this.findSchoolPaper(schoolId, id);
     const reason = cleanStr(note, 1000);
     if (!reason) throw new BadRequestException('Tell the teacher what to change.');
+    await this.assertPeriodOpen(paper.termId, paper.sessionId);
     const updated = await this.prisma.examPaper.update({
       where: { id },
       data: {

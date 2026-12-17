@@ -9,7 +9,7 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
-import { isDeliverableEmail } from '../../common/utils/credentials.util.js';
+import { isDeliverableEmail, normalizeNigerianPhone } from '../../common/utils/credentials.util.js';
 import { EmailNotificationProvider } from '../notifications/providers/email-notification.provider.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AuthSessionsService } from './auth-sessions.service.js';
@@ -62,6 +62,8 @@ export class AccountService {
     if (!identifier) throw new BadRequestException('Enter your email or login ID.');
     if (identifier.length > 200) throw new BadRequestException('That email or login ID is too long.');
     const looksLikeEmail = identifier.includes('@');
+    // A parent who joined by phone may type it in any common format (0803..., +234 803...).
+    const phone = looksLikeEmail ? null : normalizeNigerianPhone(identifier);
 
     const user = await this.prisma.user.findFirst({
       where: {
@@ -70,6 +72,7 @@ export class AccountService {
           { email: { equals: identifier, mode: 'insensitive' } },
           { loginId: { equals: identifier, mode: 'insensitive' } },
           { memberships: { some: { loginId: { equals: identifier, mode: 'insensitive' } } } },
+          ...(phone ? [{ loginId: phone }, { memberships: { some: { loginId: phone } } }] : []),
         ],
       },
       select: {

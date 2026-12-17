@@ -940,6 +940,8 @@ model StudentProfile {
   guardianRelationship String?
   guardianEmail        String?
   guardianPhone        String?
+  /// 8-char code (no 0/O/1/I/L) a parent types to link to this child.
+  parentLinkCode       String?      @unique
   cgpa                 Float        @default(0.0)
   totalCredits         Int          @default(0)
   isCourseRep          Boolean      @default(false)
@@ -2114,6 +2116,35 @@ model AdminJob {
 
   @@index([actorId, createdAt])
   @@map("admin_jobs")
+}
+
+/// Background bulk import job (students or staff) with live progress,
+/// retryable failed rows, and 24-hour credential slips.
+model SchoolBulkImportJob {
+  id             String    @id @default(uuid())
+  schoolId       String
+  actorId        String
+  kind           String    // 'STUDENTS' | 'STAFF'
+  status         String    @default("QUEUED") // QUEUED | RUNNING | COMPLETED | PARTIAL | FAILED
+  totalRows      Int       @default(0)
+  processedRows  Int       @default(0)
+  createdCount   Int       @default(0)
+  failedCount    Int       @default(0)
+  retryableCount Int       @default(0)
+  payloadJson    Json?
+  failedRowsJson Json?
+  slipsJson      Json?
+  parentJobId    String?
+  errorMessage   String?
+  startedAt      DateTime?
+  finishedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([schoolId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([status, updatedAt])
+  @@map("school_bulk_import_jobs")
 }
 
 /// One row per verified personal-plan payment. The unique Paystack reference makes crediting idempotent.

@@ -14,7 +14,14 @@ import { SignJWT } from 'jose';
 import { randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
-import { generateInitialPassword, requireDeliverableEmail } from '../../common/utils/credentials.util.js';
+import {
+  generateInitialPassword,
+  generateParentLinkCode,
+  isDeliverableEmail,
+  normalizeNigerianPhone,
+  requireDeliverableEmail,
+  resolveAccountEmail,
+} from '../../common/utils/credentials.util.js';
 
 export interface InstitutionTerminology {
   unitLabel: string;
@@ -1972,8 +1979,17 @@ export class SchoolsService {
       cleanStaffId = await this.generateUniqueMemberId(school, rolePrefix);
     }
 
-    // Sign-in codes are emailed, so every account needs a real, deliverable inbox (e.g. Gmail).
-    const staffEmail = requireDeliverableEmail(dto.email, 'Staff email');
+    // Email is optional for teachers (many don't have one): they sign in with their staff login ID.
+    // Admins and bursars must still give a real inbox, because their sign-in codes are emailed.
+    if (assignedRole !== 'TEACHER' && !dto.email?.trim()) {
+      requireDeliverableEmail(dto.email, assignedRole === 'SCHOOL_FINANCE' ? 'Bursar email' : 'Admin email');
+    }
+    const { email: staffEmail, hasEmail } = await resolveAccountEmail(
+      dto.email,
+      cleanStaffId || dto.fullName,
+      'Staff email',
+      (e) => this.isEmailTaken(e),
+    );
 
     const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
@@ -2153,7 +2169,8 @@ export class SchoolsService {
         role: assignedRole,
         staffId: cleanStaffId,
         loginId: cleanStaffId,
-        email: staffEmail,
+        email: hasEmail ? staffEmail : null,
+        hasEmail,
         initialPassword: isExistingAccount ? 'Use your existing StudentSpark password' : commonPassword,
         schoolName: school.name,
         schoolCode: school.schoolCode,
@@ -2395,10 +2412,19 @@ export class SchoolsService {
 
   async getSchoolStudents(
     schoolId: string,
-    query?: { departmentId?: string; classId?: string; search?: string; page?: number; limit?: number },
+    query?: {
+      departmentId?: string;
+      classId?: string;
+      search?: string;
+      page?: number;
+      limit?: number;
+      includeParentCodes?: boolean;
+    },
   ) {
     const page = Math.max(1, Number(query?.page) || 1);
-    const limit = Math.max(1, Math.min(100, Number(query?.limit) || 20));
+    // One class can be fetched whole (e.g. printing a class's login slips).
+    const maxLimit = query?.classId ? 500 : 100;
+    const limit = Math.max(1, Math.min(maxLimit, Number(query?.limit) || 20));
     const skip = (page - 1) * limit;
 
     const where: any = { schoolId };
@@ -2437,6 +2463,15 @@ export class SchoolsService {
         orderBy: { createdAt: 'desc' },
       }),
     ]);
+
+    // Older students have no parent link code yet: create one the first time an admin lists them.
+    for (const sp of students) {
+      if (!query?.includeParentCodes) {
+        sp.parentLinkCode = null;
+      } else if (!sp.parentLinkCode) {
+        sp.parentLinkCode = await this.ensureParentLinkCode(sp.id);
+      }
+    }
 
     return {
       success: true,
@@ -2497,8 +2532,13 @@ export class SchoolsService {
       cleanMatric = await this.generateUniqueMemberId(school, 'STU');
     }
 
-    // Sign-in codes are emailed, so every account needs a real, deliverable inbox (e.g. Gmail).
-    const studentEmail = requireDeliverableEmail(dto.email, 'Student email');
+    // Email is optional: most pupils have none and sign in with their admission number instead.
+    const { email: studentEmail, hasEmail } = await resolveAccountEmail(
+      dto.email,
+      cleanMatric || dto.fullName,
+      'Student email',
+      (e) => this.isEmailTaken(e),
+    );
 
     const selectedClass = dto.classId
       ? await this.prisma.schoolClass.findFirst({
@@ -2592,7 +2632,8 @@ export class SchoolsService {
         guardianName: dto.guardianName?.trim() || null,
         guardianRelationship: dto.guardianRelationship?.trim() || null,
         guardianEmail: dto.guardianEmail?.trim()?.toLowerCase() || null,
-        guardianPhone: dto.guardianPhone?.trim() || null,
+        guardianPhone: normalizeNigerianPhone(dto.guardianPhone) || dto.guardianPhone?.trim() || null,
+        parentLinkCode: await this.newParentLinkCode(),
       },
       include: {
         user: { select: { id: true, email: true, fullName: true, username: true, avatarUrl: true, role: true, schoolId: true, classId: true, loginId: true, studentCode: true, mustChangePassword: true, isSuspended: true, plan: true } },
@@ -2608,7 +2649,9 @@ export class SchoolsService {
         fullName: dto.fullName.trim(),
         matricOrAdmissionNo: cleanMatric,
         loginId: cleanMatric,
-        email: studentEmail,
+        email: hasEmail ? studentEmail : null,
+        hasEmail,
+        parentLinkCode: studentProfile.parentLinkCode,
         initialPassword: isExistingAccount ? 'Use your existing StudentSpark password' : commonPassword,
         level: resolvedLevel,
         schoolName: school.name,
@@ -3016,7 +3059,7 @@ export class SchoolsService {
     // Check if first row is a header
     const firstRowLower = rawRows[0].map((c) => (c || '').toLowerCase().trim());
     const hasHeader = firstRowLower.some((h) =>
-      /^(s\/n|sn|no|full\s*name|student\s*name|name|surname|first\s*name|matric|admission|reg\s*no|student\s*id|class|arm|level|dept|department|stream|email)$/i.test(
+      /^(s\/n|sn|no|full\s*name|student\s*name|name|surname|first\s*name|matric|admission|reg\s*no|student\s*id|class|arm|level|dept|department|stream|email|age|phone|phone\s*number|guardian.*|parent.*)$/i.test(
         h.replace(/[^a-z/\s]/g, '').trim(),
       ),
     );
@@ -3029,10 +3072,25 @@ export class SchoolsService {
     let classIdx = -1;
     let levelIdx = -1;
     let emailIdx = -1;
+    let ageIdx = -1;
+    let guardianNameIdx = -1;
+    let guardianPhoneIdx = -1;
+    let guardianEmailIdx = -1;
+    let guardianRelIdx = -1;
 
     if (hasHeader) {
       firstRowLower.forEach((h, i) => {
-        if ((h.includes('full') && h.includes('name')) || h === 'name' || h === 'student name' || h === 'student') {
+        const isGuardianCol = /guardian|parent|father|mother|sponsor/.test(h);
+        const isPhoneCol = /phone|mobile|tel|whatsapp|gsm/.test(h);
+        if (isGuardianCol || isPhoneCol || h.includes('relationship')) {
+          // Guardian columns first, so "Parent Email" / "Parent Full Name" don't land in student fields.
+          if (isPhoneCol) guardianPhoneIdx = i;
+          else if (h.includes('mail')) guardianEmailIdx = i;
+          else if (h.includes('relation')) guardianRelIdx = i;
+          else guardianNameIdx = i;
+        } else if (h === 'age') {
+          ageIdx = i;
+        } else if ((h.includes('full') && h.includes('name')) || h === 'name' || h === 'student name' || h === 'student') {
           nameIdx = i;
         } else if (h.includes('surname') || h.includes('last name') || h === 'lastname') {
           lastNameIdx = i;
@@ -3059,6 +3117,11 @@ export class SchoolsService {
       matricOrAdmissionNo: string;
       autoGeneratedId: boolean;
       email?: string;
+      age?: string;
+      guardianName?: string;
+      guardianPhone?: string;
+      guardianEmail?: string;
+      guardianRelationship?: string;
       className: string;
       matchedClassId: string | null;
       matchedClassName: string | null;
@@ -3094,6 +3157,7 @@ export class SchoolsService {
       let classRaw = '';
       let levelRaw = '';
       let emailRaw = '';
+      const cellAt = (idx: number) => (idx >= 0 ? (rawRows[r][idx] || '').trim() : '');
 
       if (hasHeader && (nameIdx >= 0 || (firstNameIdx >= 0 && lastNameIdx >= 0))) {
         if (nameIdx >= 0) {
@@ -3183,6 +3247,13 @@ export class SchoolsService {
         matricOrAdmissionNo: matricNo,
         autoGeneratedId,
         email: emailRaw || undefined,
+        age: cellAt(ageIdx) || undefined,
+        guardianName: cellAt(guardianNameIdx) || undefined,
+        guardianPhone: cellAt(guardianPhoneIdx)
+          ? normalizeNigerianPhone(cellAt(guardianPhoneIdx)) || cellAt(guardianPhoneIdx)
+          : undefined,
+        guardianEmail: cellAt(guardianEmailIdx) || undefined,
+        guardianRelationship: cellAt(guardianRelIdx) || undefined,
         className: matchedClass?.name || effectiveClassText || '',
         matchedClassId: matchedClass?.id || null,
         matchedClassName: matchedClass?.name || null,
@@ -3932,19 +4003,180 @@ export class SchoolsService {
     // Sign the person out everywhere: old sessions must not survive a password reset.
     await this.prisma.refreshToken.deleteMany({ where: { userId: user.id } }).catch(() => undefined);
     await this.sessions.revokeAll(user.id, 'RESET').catch(() => undefined);
+
+    const hasEmail = isDeliverableEmail(user.email);
+    let parentLinkCode: string | undefined;
+    if (membership.role === 'STUDENT') {
+      const sp = await this.prisma.studentProfile.findFirst({
+        where: { userId: user.id, schoolId },
+        select: { id: true, parentLinkCode: true },
+      });
+      if (sp) parentLinkCode = sp.parentLinkCode || (await this.ensureParentLinkCode(sp.id)) || undefined;
+    }
     return {
       success: true,
       credentialSlip: {
         fullName: user.fullName,
         role: membership.role,
         loginId: membership.loginId || user.loginId,
-        email: user.email,
+        email: hasEmail ? user.email : null,
+        hasEmail,
+        temporaryPassword,
         initialPassword: temporaryPassword,
+        ...(parentLinkCode ? { parentLinkCode } : {}),
         schoolName: school.name,
         schoolCode: school.schoolCode,
         generatedAt: new Date().toISOString(),
       },
     };
+  }
+
+  /**
+   * A teacher issues a new temporary password for a student in a class they run: they are the
+   * class's form teacher or the class is in their assigned classes. `studentId` may be the
+   * student's user id or student profile id. Same rules and response as the admin reset.
+   */
+  async teacherResetStudentPassword(schoolId: string, teacherUserId: string, studentId: string) {
+    if (!schoolId || !teacherUserId) throw new ForbiddenException('Sign in to your school first.');
+    const student = await this.prisma.studentProfile.findFirst({
+      where: { schoolId, OR: [{ id: studentId }, { userId: studentId }] },
+      select: { userId: true, classId: true, user: { select: { fullName: true } } },
+    });
+    if (!student) throw new NotFoundException('Student not found in your school.');
+    if (!student.classId) {
+      throw new ForbiddenException('This student is not in a class yet. Ask a school admin to reset the password.');
+    }
+    const [formClass, assigned] = await Promise.all([
+      this.prisma.schoolClass.findFirst({
+        where: { id: student.classId, schoolId, formTeacherId: teacherUserId },
+        select: { id: true },
+      }),
+      this.prisma.teacherProfile.findFirst({
+        where: { userId: teacherUserId, schoolId, assignedClasses: { some: { id: student.classId } } },
+        select: { id: true },
+      }),
+    ]);
+    if (!formClass && !assigned) {
+      throw new ForbiddenException(
+        `You can only reset passwords for students in your classes. Ask a school admin to reset ${student.user?.fullName || 'this student'}'s password.`,
+      );
+    }
+    return this.resetMemberPassword(schoolId, student.userId);
+  }
+
+  /** Admin: issue a new parent link code (the old one stops working). */
+  async regenerateParentLinkCode(schoolId: string, studentId: string) {
+    const sp = await this.prisma.studentProfile.findFirst({
+      where: { schoolId, OR: [{ id: studentId }, { userId: studentId }] },
+      select: { id: true },
+    });
+    if (!sp) throw new NotFoundException('Student not found in this school.');
+    for (let i = 0; i < 8; i++) {
+      try {
+        const updated = await this.prisma.studentProfile.update({
+          where: { id: sp.id },
+          data: { parentLinkCode: generateParentLinkCode() },
+          select: { parentLinkCode: true },
+        });
+        return { success: true, parentLinkCode: updated.parentLinkCode as string };
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
+      }
+    }
+    throw new BadRequestException('Could not create a new code. Please try again.');
+  }
+
+  private async isEmailTaken(email: string): Promise<boolean> {
+    const hit = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
+    return Boolean(hit);
+  }
+
+  /** A parent link code not used by any student yet. */
+  private async newParentLinkCode(): Promise<string> {
+    for (let i = 0; i < 8; i++) {
+      const code = generateParentLinkCode();
+      const hit = await this.prisma.studentProfile.findUnique({ where: { parentLinkCode: code }, select: { id: true } });
+      if (!hit) return code;
+    }
+    throw new BadRequestException('Could not create a parent link code. Please try again.');
+  }
+
+  /** Lazily give an older student a parent link code; returns the existing one if set. */
+  async ensureParentLinkCode(studentProfileId: string): Promise<string | null> {
+    const current = await this.prisma.studentProfile.findUnique({
+      where: { id: studentProfileId },
+      select: { parentLinkCode: true },
+    });
+    if (!current) return null;
+    if (current.parentLinkCode) return current.parentLinkCode;
+    for (let i = 0; i < 8; i++) {
+      try {
+        const res = await this.prisma.studentProfile.updateMany({
+          where: { id: studentProfileId, parentLinkCode: null },
+          data: { parentLinkCode: generateParentLinkCode() },
+        });
+        const after = await this.prisma.studentProfile.findUnique({
+          where: { id: studentProfileId },
+          select: { parentLinkCode: true },
+        });
+        if (after?.parentLinkCode || res.count === 0) return after?.parentLinkCode || null;
+      } catch (err: any) {
+        if (err?.code !== 'P2002') throw err;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Bulk-create teachers (max 500 rows). Each row goes through the same path as adding one
+   * teacher, so seats, ID and email rules are identical. Email is optional.
+   */
+  async bulkImportStaff(
+    schoolId: string,
+    dto: {
+      teachers: Array<{
+        fullName: string;
+        email?: string;
+        phoneNumber?: string;
+        staffId?: string;
+        title?: string;
+        gender?: string;
+        employmentType?: string;
+      }>;
+    },
+  ) {
+    const rows = Array.isArray(dto?.teachers) ? dto.teachers : [];
+    if (!rows.length) throw new BadRequestException('Add at least one teacher to import.');
+    if (rows.length > 500) throw new BadRequestException('You can import up to 500 teachers at a time. Split the file and try again.');
+    // Don't half-import: refuse the whole file if it doesn't fit in the plan's seats.
+    await this.assertSeatsAvailable(schoolId, 'staff', rows.length);
+
+    const slips: any[] = [];
+    const errors: Array<{ row: number; fullName?: string; error: string }> = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] || ({} as any);
+      const fullName = String(row.fullName || '').trim();
+      if (!fullName) {
+        errors.push({ row: i + 1, error: 'Full name is required.' });
+        continue;
+      }
+      try {
+        const res = await this.createSchoolStaff(schoolId, {
+          fullName,
+          role: 'TEACHER',
+          email: row.email ? String(row.email) : undefined,
+          phoneNumber: row.phoneNumber ? String(row.phoneNumber) : undefined,
+          staffId: row.staffId ? String(row.staffId) : undefined,
+          title: row.title ? String(row.title) : undefined,
+          gender: row.gender ? String(row.gender) : undefined,
+          employmentType: row.employmentType ? String(row.employmentType) : undefined,
+        });
+        slips.push(res.credentialSlip);
+      } catch (err: any) {
+        errors.push({ row: i + 1, fullName, error: err?.message || 'Could not add this teacher.' });
+      }
+    }
+    return { success: true, created: slips.length, slips, errors };
   }
 
   /**

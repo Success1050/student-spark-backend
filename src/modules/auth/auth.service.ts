@@ -8,7 +8,11 @@ import {
 import axios from 'axios';
 import * as bcrypt from 'bcryptjs';
 import { SignJWT, createRemoteJWKSet, jwtVerify } from 'jose';
-import { requireDeliverableEmail } from '../../common/utils/credentials.util.js';
+import {
+  isDeliverableEmail,
+  normalizeNigerianPhone,
+  requireDeliverableEmail,
+} from '../../common/utils/credentials.util.js';
 import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
@@ -470,10 +474,23 @@ export class AuthService {
     if (privileged) needsCode = !(await this.isTrustedDevice(user.id, school?.id, deviceId));
     else if (school) needsCode = Boolean(school.requireLoginCode) && !(await this.isTrustedDevice(user.id, school.id, deviceId));
     else needsCode = !(await this.isTrustedDevice(user.id, null, deviceId));
+    // Students, teachers and parents without an email can't receive a code: password only.
+    if (needsCode && !privileged && !isDeliverableEmail(user.email)) needsCode = false;
 
     if (needsCode) return this.generateAndSendLoginOtp(user, membership?.id || membershipId || null);
     await this.trustDevice(user.id, membership?.id || membershipId, user, deviceId, true);
     return this.issueSignIn(user, membership?.id || membershipId || null);
+  }
+
+  /**
+   * Finish a sign-up that already proved who the person is (e.g. parent phone + child code):
+   * same session rules as login (one device per tenant) without asking for an email code.
+   */
+  async signInNewAccount(userId: string, membershipId: string | null, deviceId?: string | null) {
+    const user = await this.loadSignInUser(userId);
+    if (!user || user.deletedAt) throw new UnauthorizedException('Account not found.');
+    await this.trustDevice(user.id, membershipId, user, deviceId);
+    return this.issueSignIn(user, membershipId);
   }
 
   private async isTrustedDevice(userId: string, schoolId: string | null | undefined, deviceId?: string | null) {
@@ -580,6 +597,8 @@ export class AuthService {
     }
 
     const email = rawIdentifier.toLowerCase();
+    // Parents who joined by phone sign in with it (0803..., +234 803... all match the stored +234...).
+    const phone = rawIdentifier.includes('@') ? null : normalizeNigerianPhone(rawIdentifier);
     const user = await this.prisma.user.findFirst({
       where: {
         deletedAt: null,
@@ -588,6 +607,7 @@ export class AuthService {
           { loginId: { equals: rawIdentifier, mode: 'insensitive' } },
           // A school-issued login ID (one per school membership) also signs in to that school.
           { memberships: { some: { loginId: { equals: rawIdentifier, mode: 'insensitive' } } } },
+          ...(phone ? [{ loginId: phone }, { memberships: { some: { loginId: phone } } }] : []),
         ],
       },
       include: {
@@ -613,6 +633,7 @@ export class AuthService {
     const idLower = rawIdentifier.toLowerCase();
     const chosenMembership =
       user.memberships?.find((m) => (m.loginId || '').toLowerCase() === idLower) ||
+      (phone ? user.memberships?.find((m) => m.loginId === phone) : undefined) ||
       user.memberships?.find((m) => m.isDefault) ||
       user.memberships?.[0] ||
       null;
@@ -978,8 +999,11 @@ export class AuthService {
         }
       }
     } else {
-      // It's a loginId / Matric No / Admission No / Staff ID
-      let membershipWhere: any = { loginId: rawIdentifier };
+      // It's a loginId / Matric No / Admission No / Staff ID, or a parent's phone number
+      const phone = normalizeNigerianPhone(rawIdentifier);
+      let membershipWhere: any = phone
+        ? { OR: [{ loginId: rawIdentifier }, { loginId: phone }] }
+        : { loginId: rawIdentifier };
       if (dto.schoolCode?.trim()) {
         const school = await this.prisma.school.findFirst({
           where: {
@@ -1016,6 +1040,7 @@ export class AuthService {
           where: {
             OR: [
               { loginId: rawIdentifier },
+              ...(phone ? [{ loginId: phone }] : []),
               { studentProfile: { matricOrAdmissionNo: rawIdentifier } },
               { teacherProfile: { staffId: rawIdentifier } },
             ],

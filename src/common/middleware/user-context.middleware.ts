@@ -15,6 +15,7 @@ const EXEMPT_SUSPENSION_PATH_SEGMENTS = [
   '/auth/entitlements',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/auth/parent/register-with-code',
   '/schools/lookup',
 ];
 
@@ -28,6 +29,7 @@ const SESSION_EXEMPT_PATH_SEGMENTS = [
   '/auth/logout',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/auth/parent/register-with-code',
   '/schools/lookup',
 ];
 

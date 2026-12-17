@@ -7,6 +7,11 @@ import {
 import { AttendanceStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import {
+  closedTermMessage,
+  isSessionClosed,
+  pickDefaultOpenTerm,
+} from '../../common/utils/term-lock.util.js';
 
 export type RollCallEntryInput = {
   studentId: string;
@@ -133,10 +138,12 @@ export class AttendanceService {
         !targetTerm.isCurrent &&
         !targetTerm.isClosed,
     );
-    const isLockedForUser = !isAdmin && (isClosed || isDisabled);
+    // Closed terms are final for everyone (admins must reopen the term first);
+    // admins still bypass the "not enabled yet" lock.
+    const isLockedForUser = isClosed || (!isAdmin && isDisabled);
 
     const lockMessage = isClosed
-      ? `${targetTerm?.name || 'This academic term'} is officially closed. Taking or editing student attendance is locked for teachers — only the School Admin can modify closed-term records. E-Library, Note Generation, CBT Generation, and other non-record portals remain available.`
+      ? closedTermMessage(targetTerm?.name)
       : isDisabled
         ? `${targetTerm?.name || 'This academic term'} has not been enabled by the School Admin yet.`
         : null;
@@ -615,14 +622,21 @@ export class AttendanceService {
         endDate: t.endDate?.toISOString() ?? null,
       })),
     );
+    const termSessions = sessionsMeta.map((s) => ({
+      id: s.id,
+      name: s.name,
+      isCurrent: s.isCurrent,
+      isClosed: isSessionClosed(s.terms),
+    }));
+    const defaultOpenTerm = pickDefaultOpenTerm(
+      sessionsMeta.flatMap((s) => s.terms),
+    );
 
     const termLock = await this.getTermLockContext(userId, scope.schoolId, {
       termId,
       sessionDate: targetDate || dayRange.isoDate,
     });
-    const effectiveCanEdit = termLock.isAdmin
-      ? scope.canEdit
-      : scope.canEdit && !termLock.isLockedForUser;
+    const effectiveCanEdit = scope.canEdit && !termLock.isLockedForUser;
 
     const selectedTerm = termId ? terms.find((t) => t.id === termId) : undefined;
     const sessions =
@@ -792,6 +806,9 @@ export class AttendanceService {
       todaySessionId: selectedDaySession?.id || null,
       recordedDates,
       terms,
+      sessions: termSessions,
+      defaultTermId: defaultOpenTerm?.id ?? null,
+      allTermsClosed: terms.length > 0 && !defaultOpenTerm,
       totalSessions,
       activePinSession,
       recentSessions,
@@ -1419,6 +1436,7 @@ export class AttendanceService {
         name: t.name,
         sessionName: s.name,
         isCurrent: t.isCurrent,
+        isClosed: t.isClosed,
         startDate: t.startDate?.toISOString() ?? null,
         endDate: t.endDate?.toISOString() ?? null,
       })),

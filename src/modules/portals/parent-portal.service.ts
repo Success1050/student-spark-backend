@@ -12,7 +12,13 @@ import {
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
-import { generateInitialPassword, isDeliverableEmail, requireDeliverableEmail } from '../../common/utils/credentials.util.js';
+import {
+  generateInitialPassword,
+  isDeliverableEmail,
+  normalizeNigerianPhone,
+  requireDeliverableEmail,
+  resolveAccountEmail,
+} from '../../common/utils/credentials.util.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { AuditLogService } from '../audit-log/audit-log.service.js';
 import { FinanceService } from '../finance/finance.service.js';
@@ -683,7 +689,7 @@ export class ParentPortalService {
     actorId: string,
     dto: {
       parentFullName: string;
-      parentEmail: string;
+      parentEmail?: string;
       parentPhone?: string;
       relationship?: string;
       studentIds: string[];
@@ -705,16 +711,37 @@ export class ParentPortalService {
     const fullName = dto.parentFullName?.trim();
     if (!fullName || !Array.isArray(dto.studentIds) || dto.studentIds.length === 0) {
       throw new BadRequestException(
-        'Parent full name, email, and at least one student are required.',
+        'Parent full name and at least one student are required.',
       );
     }
-    // Parents sign in with an emailed code, so a real inbox (e.g. Gmail) is mandatory.
-    const email = requireDeliverableEmail(dto.parentEmail, 'Parent email');
+    // Email OR phone: many parents have no email. Without one they sign in with their phone number.
+    const phone = normalizeNigerianPhone(dto.parentPhone);
+    if (!dto.parentEmail?.trim() && !phone) {
+      throw new BadRequestException(
+        dto.parentPhone?.trim()
+          ? `"${dto.parentPhone.trim()}" is not a valid Nigerian phone number. Use e.g. 0803 123 4567.`
+          : "Enter the parent's phone number or email address.",
+      );
+    }
+    const hasEmail = Boolean(dto.parentEmail?.trim());
+    let email = hasEmail ? requireDeliverableEmail(dto.parentEmail, 'Parent email') : '';
+    const contactLabel = hasEmail ? email : (phone as string);
 
-    let parentUser = await this.prisma.user.findUnique({ where: { email } });
+    let parentUser = hasEmail
+      ? await this.prisma.user.findUnique({ where: { email } })
+      : await this.prisma.user.findFirst({
+          where: { deletedAt: null, OR: [{ loginId: phone }, { memberships: { some: { loginId: phone } } }] },
+        });
+    if (!parentUser && !hasEmail) {
+      email = (
+        await resolveAccountEmail(null, phone, 'Parent email', async (e) =>
+          Boolean(await this.prisma.user.findUnique({ where: { email: e }, select: { id: true } })),
+        )
+      ).email;
+    }
     if (parentUser?.role === UserRole.SUPER_ADMIN) {
       throw new BadRequestException(
-        `The email "${email}" is already used by another account. Please use a different email.`,
+        `"${contactLabel}" is already used by another account. Please use a different ${hasEmail ? 'email' : 'phone number'}.`,
       );
     }
     // SECURITY: a school may only (re)set the password of a PARENT account that belongs to it.
@@ -726,7 +753,7 @@ export class ParentPortalService {
         (!parentUser.schoolId || parentUser.schoolId === caller.schoolId));
     const desiredPassword = dto.password?.trim() || this.generateTempPassword();
     let temporaryPassword: string | null = desiredPassword;
-    const loginId = parentUser?.loginId || this.generateParentLoginId();
+    const loginId = parentUser?.loginId || (!hasEmail && phone) || this.generateParentLoginId();
 
     if (!parentUser) {
       const passwordHash = await bcrypt.hash(desiredPassword, 10);
@@ -768,8 +795,8 @@ export class ParentPortalService {
     });
     if (existingHere && existingHere.role !== UserRole.PARENT) {
       throw new BadRequestException(
-        `"${email}" already belongs to someone with a ${String(existingHere.role).replace('SCHOOL_', '').toLowerCase()} role in this school. ` +
-          'Each person can have only one role in a school. Please use a different email for the parent.',
+        `"${contactLabel}" already belongs to someone with a ${String(existingHere.role).replace('SCHOOL_', '').toLowerCase()} role in this school. ` +
+          'Each person can have only one role in a school. Please use a different email or phone number for the parent.',
       );
     }
 
@@ -831,9 +858,9 @@ export class ParentPortalService {
             where: { id: student.studentProfile.id },
             data: {
               guardianName: student.studentProfile.guardianName || fullName,
-              guardianEmail: student.studentProfile.guardianEmail || email,
+              guardianEmail: student.studentProfile.guardianEmail || (isDeliverableEmail(email) ? email : null),
               guardianPhone:
-                student.studentProfile.guardianPhone || dto.parentPhone?.trim() || null,
+                student.studentProfile.guardianPhone || phone || dto.parentPhone?.trim() || null,
               guardianRelationship:
                 student.studentProfile.guardianRelationship ||
                 dto.relationship?.trim() ||
@@ -844,7 +871,7 @@ export class ParentPortalService {
       }
     }
 
-    if (temporaryPassword) {
+    if (temporaryPassword && isDeliverableEmail(parentUser.email)) {
       const html = this.emailProvider.buildBrandedEmailHtml({
         recipientName: fullName,
         title: `Parent & Guardian Portal Access — ${caller.schoolName}`,
@@ -853,7 +880,7 @@ export class ParentPortalService {
           `You have been granted Parent/Guardian Portal access at ${caller.schoolName} on StudentSpark.`,
           ``,
           `School Code: ${caller.schoolCode}`,
-          `Login Email / ID: ${email} (or ${loginId})`,
+          `Login Email / ID: ${parentUser.email} (or ${loginId})`,
           `Temporary Password: ${temporaryPassword}`,
           ``,
           `Sign in on the StudentSpark mobile app to monitor your child's live attendance, terminal report cards, school fees, and official circulars.`,
@@ -861,7 +888,7 @@ export class ParentPortalService {
       });
       void this.emailProvider
         .sendEmail({
-          to: email,
+          to: parentUser.email,
           subject: `👨‍👩‍👧 Parent Portal Credentials — ${caller.schoolName}`,
           html,
         })
@@ -876,7 +903,8 @@ export class ParentPortalService {
       entityType: 'ParentChildLink',
       entityId: parentUser.id,
       metadata: {
-        parentEmail: email,
+        parentEmail: isDeliverableEmail(parentUser.email) ? parentUser.email : null,
+        parentPhone: phone,
         linkedStudentsCount: createdLinks.length,
       },
     });
@@ -886,14 +914,20 @@ export class ParentPortalService {
       parent: {
         id: parentUser.id,
         fullName: parentUser.fullName,
-        email: parentUser.email,
+        email: isDeliverableEmail(parentUser.email) ? parentUser.email : null,
+        hasEmail: isDeliverableEmail(parentUser.email),
+        phone,
         loginId,
         temporaryPassword,
         schoolCode: caller.schoolCode,
       },
       linksCount: createdLinks.length,
       message: temporaryPassword
-        ? `Parent account created & linked (${createdLinks.length} child(ren)). Credentials emailed and ready to share.`
+        ? `Parent account created & linked (${createdLinks.length} child(ren)). ${
+            isDeliverableEmail(parentUser.email)
+              ? 'Credentials emailed and ready to share.'
+              : `They sign in with ${loginId} and the temporary password.`
+          }`
         : `Existing parent account linked to ${createdLinks.length} child(ren).`,
     };
   }
@@ -935,7 +969,7 @@ export class ParentPortalService {
       string,
       {
         guardianName: string;
-        guardianEmail: string;
+        guardianEmail: string | null;
         guardianPhone?: string | null;
         relationship: string;
         studentIds: string[];
@@ -944,17 +978,15 @@ export class ParentPortalService {
 
     const skippedNoEmail: string[] = [];
     for (const sp of profiles) {
-      const cleanEmail = sp.guardianEmail?.trim().toLowerCase();
-      const cleanPhone = sp.guardianPhone?.replace(/\D/g, '');
-      const key =
-        cleanEmail ||
-        (cleanPhone && cleanPhone.length >= 7 ? `phone:${cleanPhone}` : null);
-      if (!key) continue;
-
-      // Parents sign in with an emailed code: guardians without a real email are skipped
-      // (reported back so the school can add their email).
-      if (!cleanEmail || !isDeliverableEmail(cleanEmail)) {
-        skippedNoEmail.push(sp.guardianName?.trim() || `Guardian of ${sp.user.fullName || 'student'}`);
+      const rawEmail = sp.guardianEmail?.trim().toLowerCase();
+      const cleanEmail = rawEmail && isDeliverableEmail(rawEmail) ? rawEmail : null;
+      const normPhone = normalizeNigerianPhone(sp.guardianPhone);
+      // A real email, or else a valid Nigerian phone (the parent then signs in with the phone).
+      const key = cleanEmail || (normPhone ? `phone:${normPhone}` : null);
+      if (!key) {
+        if (rawEmail || sp.guardianPhone?.trim()) {
+          skippedNoEmail.push(sp.guardianName?.trim() || `Guardian of ${sp.user.fullName || 'student'}`);
+        }
         continue;
       }
       const fallbackEmail = cleanEmail;
@@ -989,7 +1021,7 @@ export class ParentPortalService {
       const parentPassword = explicitDefaultPassword || this.generateTempPassword();
       const res = await this.provisionOrLinkParent(actorId, {
         parentFullName: grp.guardianName,
-        parentEmail: grp.guardianEmail,
+        parentEmail: grp.guardianEmail || undefined,
         parentPhone: grp.guardianPhone || undefined,
         relationship: grp.relationship,
         studentIds: grp.studentIds,
@@ -998,7 +1030,7 @@ export class ParentPortalService {
       });
       provisionedCredentials.push({
         parentName: grp.guardianName,
-        email: grp.guardianEmail,
+        email: grp.guardianEmail || '',
         loginId: res.parent.loginId,
         temporaryPassword: res.parent.temporaryPassword || null,
         schoolCode: caller.schoolCode,
@@ -1015,9 +1047,9 @@ export class ParentPortalService {
       message:
         (provisionedCredentials.length > 0
           ? `Provisioned & linked ${provisionedCredentials.length} parent/guardian account(s). Each has their own first-login password (see credentials).`
-          : 'No guardians with a valid email address were found.') +
+          : 'No guardians with a valid email address or phone number were found.') +
         (skippedNoEmail.length
-          ? ` Skipped ${skippedNoEmail.length} guardian(s) without a real email address — add their email (e.g. Gmail) to the student record, then run this again.`
+          ? ` Skipped ${skippedNoEmail.length} guardian(s) without a valid email or Nigerian phone number — fix it on the student record, then run this again.`
           : ''),
     };
   }
@@ -1076,7 +1108,8 @@ export class ParentPortalService {
       parent: {
         id: parentUser.id,
         fullName: parentUser.fullName,
-        email: parentUser.email,
+        email: isDeliverableEmail(parentUser.email) ? parentUser.email : null,
+        hasEmail: isDeliverableEmail(parentUser.email),
         loginId,
         temporaryPassword: newTempPassword,
         schoolCode: caller.schoolCode,

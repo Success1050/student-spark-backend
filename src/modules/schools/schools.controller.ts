@@ -7,6 +7,7 @@ import {
   Patch,
   Post,
   Query,
+  Req,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -23,6 +24,7 @@ import { RequireAdminPermission } from '../../common/decorators/admin-permission
 import { AdminPermissionGuard } from '../../common/guards/admin-permission.guard.js';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
 import { SchoolAdminsService, type AdminActor } from './school-admins.service.js';
+import { SchoolBulkImportService } from './school-bulk-import.service.js';
 
 /** Who is calling (for checks that depend on the target member). */
 function actorOf(user: any): AdminActor {
@@ -35,6 +37,7 @@ export class SchoolsController {
   constructor(
     private readonly schoolsService: SchoolsService,
     private readonly schoolAdmins: SchoolAdminsService,
+    private readonly bulkImports: SchoolBulkImportService,
   ) {}
 
   @Public()
@@ -371,6 +374,32 @@ export class SchoolsController {
     return this.schoolsService.createSchoolStaff(schoolId, dto);
   }
 
+  /** Bulk-add teachers (max 500). Body { teachers: [{ fullName, email?, phoneNumber?, staffId?, title?, gender?, employmentType? }] }. */
+  @Post(':schoolId/staff/bulk-import')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('BULK_IMPORT_STAFF', 'TeacherProfile')
+  @RequireAdminPermission('STAFF')
+  async bulkImportStaff(
+    @Param('schoolId') schoolId: string,
+    @Body()
+    dto: {
+      teachers: Array<{
+        fullName: string;
+        email?: string;
+        phoneNumber?: string;
+        staffId?: string;
+        title?: string;
+        gender?: string;
+        employmentType?: string;
+      }>;
+    },
+    @CurrentUser() user: any,
+  ) {
+    await this.schoolAdmins.assertCanCreateStaffRole(schoolId, actorOf(user), 'TEACHER');
+    return this.bulkImports.enqueueStaff(schoolId, actorOf(user).userId, dto?.teachers || []);
+  }
+
   @Patch(':schoolId/staff/:staffId')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
@@ -426,6 +455,7 @@ export class SchoolsController {
   @Get(':schoolId/students')
   @UseGuards(TenantGuard)
   getStudents(
+    @Req() req: any,
     @Param('schoolId') schoolId: string,
     @Query('departmentId') departmentId?: string,
     @Query('classId') classId?: string,
@@ -433,12 +463,15 @@ export class SchoolsController {
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
+    // Parent link codes let someone attach themselves as a child's parent: admins only.
+    const role = String(req?.user?.role || '');
     return this.schoolsService.getSchoolStudents(schoolId, {
       departmentId,
       classId,
       search,
       page,
       limit,
+      includeParentCodes: role === 'SCHOOL_ADMIN' || role === 'SUPER_ADMIN',
     });
   }
 
@@ -511,6 +544,19 @@ export class SchoolsController {
     return this.schoolsService.assignStudentClass(schoolId, studentProfileId, dto);
   }
 
+  /** New parent link code for a student (the old code stops working). Returns { parentLinkCode }. */
+  @Post(':schoolId/students/:studentId/parent-code/regenerate')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  @AuditAction('REGENERATE_PARENT_LINK_CODE', 'StudentProfile')
+  @RequireAdminPermission('STUDENTS')
+  regenerateParentLinkCode(
+    @Param('schoolId') schoolId: string,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.schoolsService.regenerateParentLinkCode(schoolId, studentId);
+  }
+
   @Post(':schoolId/students/parse-import-file')
   @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
   @UseGuards(TenantGuard, RolesGuard)
@@ -552,10 +598,60 @@ export class SchoolsController {
         classId?: string;
         className?: string;
         level?: string;
+        age?: number | string | null;
+        guardianName?: string;
+        guardianRelationship?: string;
+        guardianEmail?: string;
+        guardianPhone?: string;
       }>;
     },
+    @CurrentUser() user: any,
   ) {
-    return this.schoolsService.bulkImportStudents(schoolId, dto);
+    return this.bulkImports.enqueueStudents(schoolId, actorOf(user).userId, dto?.students || []);
+  }
+
+  /** List recent background student/staff bulk import jobs for this school. */
+  @Get(':schoolId/bulk-imports')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  listBulkImportJobs(
+    @Param('schoolId') schoolId: string,
+    @Query('kind') kind?: string,
+  ) {
+    return this.bulkImports.listJobs(schoolId, kind);
+  }
+
+  /** Get live progress, failed rows, and 24h login slips for one bulk import job. */
+  @Get(':schoolId/bulk-imports/:jobId')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  getBulkImportJob(
+    @Param('schoolId') schoolId: string,
+    @Param('jobId') jobId: string,
+  ) {
+    return this.bulkImports.getJobDetail(schoolId, jobId);
+  }
+
+  /** Retry failed rows from a completed/partial/failed bulk import job in a new background job. */
+  @Post(':schoolId/bulk-imports/:jobId/retry')
+  @Roles('SCHOOL_ADMIN', 'SUPER_ADMIN')
+  @UseGuards(TenantGuard, RolesGuard)
+  async retryBulkImportJob(
+    @Param('schoolId') schoolId: string,
+    @Param('jobId') jobId: string,
+    @Body() dto: { mode?: 'RETRYABLE' | 'ALL' },
+    @CurrentUser() user: any,
+  ) {
+    const detail = await this.bulkImports.getJobDetail(schoolId, jobId);
+    if (detail.job.kind === 'STAFF') {
+      await this.schoolAdmins.assertCanCreateStaffRole(schoolId, actorOf(user), 'TEACHER');
+    }
+    return this.bulkImports.retryJob(
+      schoolId,
+      jobId,
+      actorOf(user).userId,
+      dto?.mode === 'ALL' ? 'ALL' : 'RETRYABLE',
+    );
   }
 
   // ============================================================================

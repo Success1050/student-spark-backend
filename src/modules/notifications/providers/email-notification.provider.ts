@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import { isInternalEmail } from '../../../common/utils/credentials.util.js';
 
 /**
  * Transactional & Academic Email Notification Provider using Nodemailer
@@ -97,6 +98,10 @@ export class EmailNotificationProvider {
   }) {
     if (!params.to) {
       return { delivered: false, reason: 'missing_recipient' };
+    }
+    // Accounts created without an email get a placeholder address that can never receive mail.
+    if (isInternalEmail(params.to)) {
+      return { delivered: false, reason: 'no_email_on_account' };
     }
 
     const from =

@@ -374,6 +374,7 @@ export class LiveRankingsService {
         id: t.id,
         name: t.name,
         isCurrent: t.isCurrent,
+        isClosed: t.isClosed,
         sessionId: s.id,
         sessionName: s.name,
       })),

@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { StorageService } from '../storage/storage.service.js';
+import { assertTermOpenForDate } from '../../common/utils/term-lock.util.js';
 
 @Injectable()
 export class CourseRepService {
@@ -649,6 +650,8 @@ export class CourseRepService {
       where: { id: dto.classId },
     });
     if (!schoolClass) throw new NotFoundException('Class/level not found');
+    // Attendance in a closed term is final.
+    await assertTermOpenForDate(this.prisma, schoolClass.schoolId, new Date());
 
     const subject = dto.subjectId
       ? await this.prisma.schoolSubject.findUnique({ where: { id: dto.subjectId } })
@@ -735,6 +738,7 @@ export class CourseRepService {
     if (slip.expiresAt < new Date()) {
       throw new BadRequestException('This lecture attendance slip has expired.');
     }
+    await assertTermOpenForDate(this.prisma, slip.schoolId, slip.createdAt);
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },

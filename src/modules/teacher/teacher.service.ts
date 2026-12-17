@@ -16,6 +16,7 @@ import {
   getDefaultTraitsConfig,
   normalizeStudentTraitRatings,
 } from '../assessments-grading/calculators/report-card-traits.helper.js';
+import { isSessionClosed } from '../../common/utils/term-lock.util.js';
 
 @Injectable()
 export class TeacherService {
@@ -670,6 +671,7 @@ export class TeacherService {
           session: { select: { id: true, name: true, isCurrent: true } },
           sessionId: true,
           isCurrent: true,
+          isClosed: true,
           startDate: true,
           endDate: true,
         },
@@ -849,7 +851,7 @@ export class TeacherService {
         teacherAvatarUrl: subj.teacher?.avatarUrl || null,
         minAttendancePercent: subj.minAttendancePercent,
         attendancePercent: subjAttPct,
-        graded: Boolean(gradeRow),
+        graded: gradeRow?.totalScore !== null && gradeRow?.totalScore !== undefined,
         scoresJson: gradeRow?.scoresJson || null,
         totalScore: gradeRow?.totalScore ?? null,
         classAverage: gradeRow?.classAverage ?? null,
@@ -1070,6 +1072,7 @@ export class TeacherService {
             session: selectedTerm.session?.name || '',
             sessionId: selectedTerm.sessionId,
             isCurrent: selectedTerm.isCurrent,
+            isClosed: selectedTerm.isClosed,
           }
         : null,
       terms: terms.map((t) => ({
@@ -1078,8 +1081,12 @@ export class TeacherService {
         session: t.session?.name || '',
         sessionId: t.sessionId,
         isCurrent: t.isCurrent,
+        isClosed: t.isClosed,
       })),
-      sessions,
+      sessions: sessions.map((s) => ({
+        ...s,
+        isClosed: isSessionClosed(terms.filter((t) => t.sessionId === s.id)),
+      })),
       assessmentConfig: reportCardData?.assessmentConfig || {
         components: schoolConfigRec?.componentsJson || [],
         gradeScale: schoolConfigRec?.gradeScaleJson || [],

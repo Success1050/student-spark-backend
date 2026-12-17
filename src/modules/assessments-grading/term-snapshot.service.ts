@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
 import { findAdminMembership } from '../../common/guards/admin-permission.guard.js';
+import { isSessionClosed } from '../../common/utils/term-lock.util.js';
 
 type HiddenReason = 'NO_PERMISSION';
 
@@ -80,10 +81,12 @@ export class TermSnapshotService {
         id: s.id,
         name: s.name,
         isCurrent: s.isCurrent,
+        isClosed: isSessionClosed(s.terms),
         terms: s.terms.map((t) => ({
           id: t.id,
           name: t.name,
           isCurrent: t.isCurrent,
+          isClosed: t.isClosed,
           startDate: t.startDate,
           endDate: t.endDate,
         })),

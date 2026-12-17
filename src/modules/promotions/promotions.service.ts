@@ -21,6 +21,7 @@ import {
   suggestNextSessionName,
 } from './promotion-ladder.util.js';
 import { schoolAcademicCache } from '../assessments-grading/school-academic-cache.js';
+import { isSessionClosed } from '../../common/utils/term-lock.util.js';
 
 interface StudentAnnualComputation {
   annualAverage: number | null;
@@ -485,6 +486,7 @@ export class PromotionsService {
         name: s.name,
         isCurrent: s.isCurrent,
         termsCount: s.terms.length,
+        isClosed: isSessionClosed(s.terms),
       })),
       passMarkPercent: passMark,
       trialMarkPercent: trialMark,

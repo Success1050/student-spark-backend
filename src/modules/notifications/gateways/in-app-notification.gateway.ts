@@ -138,6 +138,12 @@ export class InAppNotificationGateway
     this.server.to(`user:${userId}`).emit('note:progress', payload);
   }
 
+  /** Live progress of a background student/staff bulk import job. */
+  emitBulkImportProgress(userId: string, payload: Record<string, unknown>) {
+    if (!this.server || !userId) return;
+    this.server.to(`user:${userId}`).emit('bulk-import:progress', payload);
+  }
+
   emitUnreadCount(userId: string, unreadCount: number) {
     if (!this.server || !userId) return;
     this.server.to(`user:${userId}`).emit('notification:unread_count', {
