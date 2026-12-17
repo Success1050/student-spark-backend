@@ -514,12 +514,15 @@ export class LiveRankingsService {
     // Teacher assigned classes, subjects & parent department
     const teacherAssignedClassIds = new Set<string>();
     const teacherAssignedSubjectIds = new Set<string>();
+    // Classes where the teacher is the class/form teacher (shown first, default selection).
+    const teacherFormClassIds = new Set<string>();
     let teacherDepartmentId: string | null =
       user.teacherProfile?.departmentId || null;
 
     if (effectiveRole === 'TEACHER') {
       user.teacherProfile?.assignedClasses.forEach((c) => {
         teacherAssignedClassIds.add(c.id);
+        teacherFormClassIds.add(c.id);
         if (!teacherDepartmentId && c.departmentId) {
           teacherDepartmentId = c.departmentId;
         }
@@ -544,6 +547,7 @@ export class LiveRankingsService {
       });
       legacyClasses.forEach((c) => {
         teacherAssignedClassIds.add(c.id);
+        teacherFormClassIds.add(c.id);
         if (!teacherDepartmentId && c.departmentId) {
           teacherDepartmentId = c.departmentId;
         }
@@ -619,6 +623,32 @@ export class LiveRankingsService {
       leader: LiveRankingRow;
     }> = [];
 
+    const classStudentCounts = new Map<string, number>();
+    for (const r of dataset.allStudentRows) {
+      if (r.classId) {
+        classStudentCounts.set(r.classId, (classStudentCounts.get(r.classId) || 0) + 1);
+      }
+    }
+    // Teacher's classes in display order: form classes first, then classes with students.
+    const teacherClassOrder = dataset.classesMeta
+      .filter((c) =>
+        dataset.isTertiary
+          ? teacherAssignedClassIds.has(c.id)
+          : teacherAssignedClassIds.size === 0 || teacherAssignedClassIds.has(c.id),
+      )
+      .map((c, idx) => ({ c, idx }))
+      .sort((a, b) => {
+        const fa = teacherFormClassIds.has(a.c.id) ? 0 : 1;
+        const fb = teacherFormClassIds.has(b.c.id) ? 0 : 1;
+        if (fa !== fb) return fa - fb;
+        const ea = (classStudentCounts.get(a.c.id) || 0) > 0 ? 0 : 1;
+        const eb = (classStudentCounts.get(b.c.id) || 0) > 0 ? 0 : 1;
+        if (ea !== eb) return ea - eb;
+        return a.idx - b.idx;
+      })
+      .map((x) => x.c);
+    let activeClassId: string | null = null;
+
     if (activeScope === 'CLASS') {
       if (
         dataset.isTertiary &&
@@ -635,7 +665,8 @@ export class LiveRankingsService {
           ? studentClassId!
           : query.classId ||
             (effectiveRole === 'TEACHER'
-              ? Array.from(teacherAssignedClassIds)[0]
+              ? teacherClassOrder.find((c) => teacherAssignedClassIds.has(c.id))?.id ??
+                teacherClassOrder[0]?.id
               : dataset.classesMeta[0]?.id);
       const clsMeta = dataset.classesMeta.find((c) => c.id === targetClassId);
       if (!clsMeta) {
@@ -650,6 +681,7 @@ export class LiveRankingsService {
         }
       } else {
         targetRows = dataset.allStudentRows.filter((r) => r.classId === clsMeta.id);
+        activeClassId = clsMeta.id;
         scopeTitle = `${clsMeta.name} Live Table`;
         scopeSubtitle = `${clsMeta.departmentName ? `${clsMeta.departmentName} • ` : ''}${targetRows.length} enrolled student(s)`;
         snapshotScopeKey = `CLASS:${clsMeta.id}`;
@@ -1002,19 +1034,14 @@ export class LiveRankingsService {
               combinedKey: c.cohort.combinedKey,
             }))
         : effectiveRole === 'TEACHER'
-        ? dataset.classesMeta
-            .filter((c) =>
-              dataset.isTertiary
-                ? teacherAssignedClassIds.has(c.id)
-                : teacherAssignedClassIds.size === 0 ||
-                  teacherAssignedClassIds.has(c.id),
-            )
-            .map((c) => ({
+        ? teacherClassOrder.map((c) => ({
               id: c.id,
               name: c.name,
               levelCode: c.levelCode,
               departmentName: c.departmentName,
               combinedKey: c.cohort.combinedKey,
+              studentCount: classStudentCounts.get(c.id) || 0,
+              isFormClass: teacherFormClassIds.has(c.id),
             }))
         : dataset.classesMeta.map((c) => ({
             id: c.id,
@@ -1022,6 +1049,7 @@ export class LiveRankingsService {
             levelCode: c.levelCode,
             departmentName: c.departmentName,
             combinedKey: c.cohort.combinedKey,
+            studentCount: classStudentCounts.get(c.id) || 0,
           }));
 
     const availableCombined =
@@ -1071,6 +1099,7 @@ export class LiveRankingsService {
       terms: allTerms,
       role: effectiveRole,
       activeScope,
+      activeClassId,
       activeMetricMode,
       selectedLevelCode: requestedLevelTag || 'ALL',
       scopeTitle,
