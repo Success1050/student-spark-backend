@@ -20,6 +20,7 @@ import {
   resolveClassProgression,
   suggestNextSessionName,
 } from './promotion-ladder.util.js';
+import { schoolAcademicCache } from '../assessments-grading/school-academic-cache.js';
 
 interface StudentAnnualComputation {
   annualAverage: number | null;
@@ -1546,6 +1547,8 @@ export class PromotionsService {
       },
       { timeout: 30000 },
     );
+    // Session/term rows may have changed (new current session) inside the tx.
+    schoolAcademicCache.invalidate(schoolId);
 
     let generatedInvoicesCount = 0;
     if (dto.autoIssueNewClassFees !== false && destinationClassIdsUsed.size > 0) {

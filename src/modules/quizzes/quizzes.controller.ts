@@ -11,6 +11,12 @@ export class QuizzesController {
     return this.quizzesService.findAllByUser(userId);
   }
 
+  // Must stay above ':id'.
+  @Get('summary')
+  summary(@UserId() userId: string) {
+    return this.quizzesService.getHomeSummary(userId);
+  }
+
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.quizzesService.findOneById(id);

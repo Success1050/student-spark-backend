@@ -20,6 +20,7 @@ import { AuditLogService } from '../../audit-log/audit-log.service.js';
 import { EmailNotificationProvider } from '../../notifications/providers/email-notification.provider.js';
 import { NotificationsService } from '../../notifications/notifications.service.js';
 import { SchoolEntitlementsService } from '../../entitlements/school-entitlements.service.js';
+import { schoolAcademicCache } from '../../assessments-grading/school-academic-cache.js';
 
 const TERMINOLOGY_BY_TYPE: Record<string, Record<string, string>> = {
   UNIVERSITY: {
@@ -684,6 +685,7 @@ export class SuperAdminInstitutionsService {
 
       return { school, adminUser, financeUser };
     });
+    schoolAcademicCache.invalidate(created.school.id);
 
     const tierName = created.school.tier?.name || 'Free Starter';
 

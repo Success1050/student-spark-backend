@@ -359,10 +359,15 @@ export class SchoolEntitlementsService {
   private readonly userSuspensionCache = new Map<string, UserSuspensionStatus>();
   private readonly superAdminCache = new Map<string, SuperAdminActiveStatus>();
   private enforcementCache: BillingEnforcementFlags | null = null;
+  // The plan catalog is identical for every user; plan edits call invalidateAll().
+  private planCatalogCache: {
+    plans: Awaited<ReturnType<PrismaService['subscriptionPlan']['findMany']>>;
+    fetchedAt: number;
+  } | null = null;
 
-  private static readonly SNAPSHOT_TTL_MS = 15_000;
-  private static readonly SUSPENSION_TTL_MS = 10_000;
-  private static readonly SUPERADMIN_TTL_MS = 10_000;
+  private static readonly SNAPSHOT_TTL_MS = 60_000; // cleared by invalidateSchool/invalidateUser on plan changes
+  private static readonly SUSPENSION_TTL_MS = 30_000;
+  private static readonly SUPERADMIN_TTL_MS = 30_000;
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -385,6 +390,22 @@ export class SchoolEntitlementsService {
     this.userSuspensionCache.clear();
     this.superAdminCache.clear();
     this.enforcementCache = null;
+    this.planCatalogCache = null;
+  }
+
+  private async getPlanCatalog() {
+    const cached = this.planCatalogCache;
+    if (
+      cached &&
+      Date.now() - cached.fetchedAt < SchoolEntitlementsService.SNAPSHOT_TTL_MS
+    ) {
+      return cached.plans;
+    }
+    const plans = await this.prisma.subscriptionPlan.findMany({
+      orderBy: { price: 'asc' },
+    });
+    this.planCatalogCache = { plans, fetchedAt: Date.now() };
+    return plans;
   }
 
   invalidateSuperAdmin(userId: string) {
@@ -477,6 +498,8 @@ export class SchoolEntitlementsService {
       schoolId,
       fetchedAt: Date.now(),
     };
+
+    if (this.userSuspensionCache.size > 20_000) this.userSuspensionCache.clear();
 
     this.userSuspensionCache.set(userId, status);
     return status;
@@ -679,6 +702,8 @@ export class SchoolEntitlementsService {
       fetchedAt: now,
     };
 
+    if (this.schoolCache.size > 20_000) this.schoolCache.clear();
+
     this.schoolCache.set(schoolId, snapshot);
     return snapshot;
   }
@@ -811,9 +836,7 @@ export class SchoolEntitlementsService {
           customFreeFeaturesExpiresAt: true,
         },
       }),
-      this.prisma.subscriptionPlan.findMany({
-        orderBy: { price: 'asc' },
-      }),
+      this.getPlanCatalog(),
       this.getBillingEnforcementFlags(),
     ]);
 
@@ -876,6 +899,7 @@ export class SchoolEntitlementsService {
         },
         fetchedAt: now,
       };
+      if (this.independentCache.size > 20_000) this.independentCache.clear();
       this.independentCache.set(userId, snapshot);
       return snapshot;
     }
@@ -936,6 +960,8 @@ export class SchoolEntitlementsService {
       fetchedAt: now,
     };
 
+    if (this.independentCache.size > 20_000) this.independentCache.clear();
+
     this.independentCache.set(userId, snapshot);
     return snapshot;
   }
@@ -992,6 +1018,8 @@ export class SchoolEntitlementsService {
         : null,
       fetchedAt: Date.now(),
     };
+
+    if (this.superAdminCache.size > 20_000) this.superAdminCache.clear();
 
     this.superAdminCache.set(userId, status);
     return status;

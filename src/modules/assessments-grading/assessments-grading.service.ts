@@ -2,8 +2,11 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   AssessmentComponentConfig,
@@ -30,6 +33,7 @@ import {
   parseUtcDateFromKey,
   toUtcDateKey,
 } from './calculators/academic-calendar.helper.js';
+import { schoolAcademicCache } from './school-academic-cache.js';
 
 export interface SaveGradeEntryInput {
   studentId: string;
@@ -52,8 +56,35 @@ export interface UpsertConfigInput {
   termId?: string;
 }
 
+/** Rows per multi-row INSERT/UPDATE statement (keeps bind params well under PG's 65535). */
+const BULK_WRITE_CHUNK = 500;
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/** Flat score-map equality (stored jsonb vs freshly sanitized scores). */
+function flatScoresEqual(
+  stored: unknown,
+  next: Record<string, number | null>,
+): boolean {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return false;
+  const a = stored as Record<string, unknown>;
+  const nextKeys = Object.keys(next);
+  if (Object.keys(a).length !== nextKeys.length) return false;
+  for (const k of nextKeys) {
+    if (!Object.prototype.hasOwnProperty.call(a, k)) return false;
+    if (a[k] !== next[k]) return false;
+  }
+  return true;
+}
+
 @Injectable()
 export class AssessmentsGradingService {
+  private readonly logger = new Logger(AssessmentsGradingService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rankingCalculator: PositionRankingCalculator,
@@ -73,27 +104,68 @@ export class AssessmentsGradingService {
   }
 
   /**
+   * Run non-critical work after the HTTP response has been handed back.
+   * Errors are logged (never silently swallowed) and never become unhandled rejections.
+   */
+  private runAfterResponse(label: string, task: () => Promise<unknown>) {
+    setImmediate(() => {
+      let pending: Promise<unknown>;
+      try {
+        pending = Promise.resolve(task());
+      } catch (err) {
+        this.logger.error(`${label} failed: ${(err as Error)?.message ?? err}`, (err as Error)?.stack);
+        return;
+      }
+      pending.catch((err) => {
+        this.logger.error(`${label} failed: ${(err as Error)?.message ?? err}`, (err as Error)?.stack);
+      });
+    });
+  }
+
+  /**
    * Ensure at least one AcademicSession & AcademicTerm exists for a school
    * so Gradebook & Broadsheet work out-of-the-box for any tenant.
    */
+  /**
+   * Loads school + sessions/terms structure. Memoized per school for 60s and
+   * invalidated on every session/term write (see schoolAcademicCache).
+   * Only cached once the school has at least one term, so default-term
+   * creation below always sees fresh data.
+   */
+  private loadSchoolTermStructure(schoolId: string) {
+    return schoolAcademicCache.getOrLoad(
+      schoolId,
+      'termStructure',
+      async () => {
+        const [school, sessions] = await Promise.all([
+          this.prisma.school.findUnique({
+            where: { id: schoolId },
+            select: { id: true, name: true, institutionType: true, logoUrl: true },
+          }),
+          this.prisma.academicSession.findMany({
+            where: { schoolId },
+            include: {
+              terms: {
+                orderBy: { createdAt: 'asc' },
+              },
+            },
+            orderBy: [{ isCurrent: 'desc' }, { name: 'desc' }, { createdAt: 'desc' }],
+          }),
+        ]);
+        return { school, sessions };
+      },
+      (v) => Boolean(v.school) && v.sessions.some((s) => s.terms.length > 0),
+    );
+  }
+
   async ensureDefaultTerms(schoolId: string) {
-    const school = await this.prisma.school.findUnique({
-      where: { id: schoolId },
-      select: { id: true, name: true, institutionType: true, logoUrl: true },
-    });
+    const structure = await this.loadSchoolTermStructure(schoolId);
+    const school = structure.school;
     if (!school) {
       throw new NotFoundException('Institution not found.');
     }
 
-    let sessions = await this.prisma.academicSession.findMany({
-      where: { schoolId },
-      include: {
-        terms: {
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-      orderBy: [{ isCurrent: 'desc' }, { name: 'desc' }, { createdAt: 'desc' }],
-    });
+    let sessions = [...structure.sessions];
 
     const extractSessionStartYear = (name: string): number => {
       const m = String(name || '').match(/(19|20)\d{2}/);
@@ -132,6 +204,7 @@ export class AssessmentsGradingService {
           terms: { orderBy: { createdAt: 'asc' } },
         },
       });
+      schoolAcademicCache.invalidate(schoolId);
       sessions = [createdSession];
     }
 
@@ -233,6 +306,7 @@ export class AssessmentsGradingService {
         where: { session: { schoolId } },
         data: { isCurrent: false },
       });
+      schoolAcademicCache.invalidate(schoolId);
     }
 
     const isTertiary = this.isTertiaryInstitution(school.institutionType);
@@ -260,6 +334,7 @@ export class AssessmentsGradingService {
       },
       include: { terms: { orderBy: { createdAt: 'asc' } } },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     const all = await this.ensureDefaultTerms(schoolId);
     return {
@@ -316,6 +391,7 @@ export class AssessmentsGradingService {
         where: { session: { schoolId } },
         data: { isCurrent: false },
       });
+      schoolAcademicCache.invalidate(schoolId);
     }
 
     const term = await this.prisma.academicTerm.create({
@@ -327,6 +403,7 @@ export class AssessmentsGradingService {
         isClosed: false,
       },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     const all = await this.ensureDefaultTerms(schoolId);
     return {
@@ -388,6 +465,7 @@ export class AssessmentsGradingService {
         },
       });
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     const all = await this.ensureDefaultTerms(schoolId);
     return {
@@ -438,6 +516,7 @@ export class AssessmentsGradingService {
         isClosed: nextClosed,
       },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     const all = await this.ensureDefaultTerms(schoolId);
     let actionLabel = 'updated';
@@ -651,44 +730,47 @@ export class AssessmentsGradingService {
   }
 
   private async verifySubjectAccess(userId: string | undefined, subjectId: string) {
-    const subject = await this.prisma.schoolSubject.findUnique({
-      where: { id: subjectId },
-      include: {
-        school: {
-          select: {
-            id: true,
-            name: true,
-            institutionType: true,
-            logoUrl: true,
+    const [subject, user] = await Promise.all([
+      this.prisma.schoolSubject.findUnique({
+        where: { id: subjectId },
+        include: {
+          school: {
+            select: {
+              id: true,
+              name: true,
+              institutionType: true,
+              logoUrl: true,
+            },
+          },
+          schoolClass: {
+            select: {
+              id: true,
+              name: true,
+              levelCode: true,
+              formTeacherId: true,
+            },
+          },
+          department: {
+            select: { id: true, name: true, code: true },
+          },
+          assignedTeachers: {
+            select: { id: true, userId: true },
           },
         },
-        schoolClass: {
-          select: {
-            id: true,
-            name: true,
-            levelCode: true,
-            formTeacherId: true,
-          },
-        },
-        department: {
-          select: { id: true, name: true, code: true },
-        },
-        assignedTeachers: {
-          select: { id: true, userId: true },
-        },
-      },
-    });
+      }),
+      userId
+        ? this.prisma.user.findUnique({
+            where: { id: userId },
+            select: { id: true, role: true, schoolId: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
     if (!subject) {
       throw new NotFoundException('Course / Subject not found.');
     }
 
     if (userId) {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { id: true, role: true, schoolId: true },
-      });
-
       if (user?.role === 'SCHOOL_ADMIN' && user.schoolId && user.schoolId !== subject.schoolId) {
         throw new ForbiddenException('Access denied: Subject belongs to another institution.');
       }
@@ -926,21 +1008,28 @@ export class AssessmentsGradingService {
   }
 
   private async resolveTermCalendarSummary(schoolId: string, termId?: string) {
-    const term = termId
-      ? await this.prisma.academicTerm.findFirst({
-          where: { id: termId, session: { schoolId } },
-          include: {
-            session: { select: { id: true, name: true } },
-            calendarEvents: { orderBy: [{ startDate: 'asc' }, { createdAt: 'asc' }] },
-          },
-        })
-      : await this.prisma.academicTerm.findFirst({
-          where: { session: { schoolId }, isCurrent: true },
-          include: {
-            session: { select: { id: true, name: true } },
-            calendarEvents: { orderBy: [{ startDate: 'asc' }, { createdAt: 'asc' }] },
-          },
-        });
+    // Raw term + calendar rows are memoized (60s, invalidated on term/calendar
+    // writes); the metrics below depend on "today" so they are always recomputed.
+    const term = await schoolAcademicCache.getOrLoad(
+      schoolId,
+      `termCalendar:${termId ?? 'current'}`,
+      () =>
+        termId
+          ? this.prisma.academicTerm.findFirst({
+              where: { id: termId, session: { schoolId } },
+              include: {
+                session: { select: { id: true, name: true } },
+                calendarEvents: { orderBy: [{ startDate: 'asc' }, { createdAt: 'asc' }] },
+              },
+            })
+          : this.prisma.academicTerm.findFirst({
+              where: { session: { schoolId }, isCurrent: true },
+              include: {
+                session: { select: { id: true, name: true } },
+                calendarEvents: { orderBy: [{ startDate: 'asc' }, { createdAt: 'asc' }] },
+              },
+            }),
+    );
 
     if (!term) return null;
 
@@ -974,13 +1063,19 @@ export class AssessmentsGradingService {
     institutionType?: string | null,
     termId?: string,
   ) {
+    // Config rows are memoized per school (60s) and invalidated on every
+    // AssessmentConfig write; derived values are recomputed on each call.
     const [subjectOverride, schoolConfig, calendarSummary] = await Promise.all([
       subjectId
-        ? this.prisma.assessmentConfig.findUnique({ where: { subjectId } })
+        ? schoolAcademicCache.getOrLoad(schoolId, `subjectConfig:${subjectId}`, () =>
+            this.prisma.assessmentConfig.findUnique({ where: { subjectId } }),
+          )
         : Promise.resolve(null),
-      this.prisma.assessmentConfig.findFirst({
-        where: { schoolId, subjectId: null },
-      }),
+      schoolAcademicCache.getOrLoad(schoolId, 'schoolConfig', () =>
+        this.prisma.assessmentConfig.findFirst({
+          where: { schoolId, subjectId: null },
+        }),
+      ),
       this.resolveTermCalendarSummary(schoolId, termId),
     ]);
 
@@ -1268,6 +1363,7 @@ export class AssessmentsGradingService {
               : {}),
           },
         });
+        schoolAcademicCache.invalidate(schoolId);
       }
     }
 
@@ -1308,11 +1404,13 @@ export class AssessmentsGradingService {
             gpaScaleMax,
           },
         });
+    schoolAcademicCache.invalidate(schoolId);
 
     if (dto.overrideSubjects) {
       await this.prisma.assessmentConfig.deleteMany({
         where: { schoolId, subjectId: { not: null } },
       });
+      schoolAcademicCache.invalidate(schoolId);
     }
 
     const updatedConfig = await this.resolveAssessmentConfig(
@@ -1342,6 +1440,7 @@ export class AssessmentsGradingService {
       await this.prisma.assessmentConfig.deleteMany({
         where: { subjectId },
       });
+      schoolAcademicCache.invalidate(subject.schoolId);
     } else {
       const cleanScheme = this.validateAndSanitizeScheme(
         dto,
@@ -1369,6 +1468,7 @@ export class AssessmentsGradingService {
           gpaScaleMax,
         },
       });
+      schoolAcademicCache.invalidate(subject.schoolId);
 
       if (dto.applyToSchool) {
         await this.upsertSchoolAssessmentConfig(userId, subject.schoolId, {
@@ -1406,9 +1506,27 @@ export class AssessmentsGradingService {
     termId: string,
     config: Awaited<ReturnType<AssessmentsGradingService['resolveAssessmentConfig']>>,
   ) {
-    const allSubjectGrades = await db.studentSubjectGrade.findMany({
+    const allSubjectGrades: Array<{
+      id: string;
+      studentId: string;
+      scoresJson: unknown;
+      totalScore: number;
+      letterGrade: string;
+      gradePoint: number;
+      subjectPosition: number | null;
+      subjectOrdinal: string | null;
+    }> = await db.studentSubjectGrade.findMany({
       where: { termId, subjectId: subject.id },
-      select: { id: true, studentId: true, scoresJson: true },
+      select: {
+        id: true,
+        studentId: true,
+        scoresJson: true,
+        totalScore: true,
+        letterGrade: true,
+        gradePoint: true,
+        subjectPosition: true,
+        subjectOrdinal: true,
+      },
     });
 
     if (allSubjectGrades.length === 0) return;
@@ -1470,21 +1588,136 @@ export class AssessmentsGradingService {
       },
     );
     const rankedByStudent = new Map(ranked.map((r) => [r.studentId, r]));
+    const previousById = new Map(allSubjectGrades.map((g) => [g.id, g]));
 
+    // Only write rows whose scores / totals / grade / position actually changed.
+    const changedRows: Array<{
+      id: string;
+      scoresJson: string;
+      totalScore: number;
+      letterGrade: string;
+      gradePoint: number;
+      subjectPosition: number | null;
+      subjectOrdinal: string | null;
+    }> = [];
     for (const r of computedRows) {
       const rank = rankedByStudent.get(r.studentId);
-      await db.studentSubjectGrade.update({
-        where: { id: r.id },
-        data: {
-          scoresJson: r.sanitizedScores as any,
-          totalScore: r.totalScore,
-          letterGrade: r.letterGrade,
-          gradePoint: r.gradePoint,
-          subjectPosition: rank?.positionNumber ?? null,
-          subjectOrdinal: rank?.positionOrdinal ?? null,
-        },
+      const subjectPosition = rank?.positionNumber ?? null;
+      const subjectOrdinal = rank?.positionOrdinal ?? null;
+      const prev = previousById.get(r.id);
+      if (
+        prev &&
+        prev.totalScore === r.totalScore &&
+        prev.letterGrade === r.letterGrade &&
+        prev.gradePoint === r.gradePoint &&
+        (prev.subjectPosition ?? null) === subjectPosition &&
+        (prev.subjectOrdinal ?? null) === subjectOrdinal &&
+        flatScoresEqual(prev.scoresJson, r.sanitizedScores)
+      ) {
+        continue;
+      }
+      changedRows.push({
+        id: r.id,
+        scoresJson: JSON.stringify(r.sanitizedScores),
+        totalScore: r.totalScore,
+        letterGrade: r.letterGrade,
+        gradePoint: r.gradePoint,
+        subjectPosition,
+        subjectOrdinal,
       });
     }
+
+    const nowIso = new Date().toISOString();
+    for (const chunk of chunkArray(changedRows, BULK_WRITE_CHUNK)) {
+      const values = chunk.map(
+        (c) =>
+          Prisma.sql`(${c.id}::text, ${c.scoresJson}::jsonb, ${c.totalScore}::double precision, ${c.letterGrade}::text, ${c.gradePoint}::double precision, ${c.subjectPosition}::integer, ${c.subjectOrdinal}::text)`,
+      );
+      await db.$executeRaw`
+        UPDATE "student_subject_grades" AS g SET
+          "scoresJson" = v."scoresJson",
+          "totalScore" = v."totalScore",
+          "letterGrade" = v."letterGrade",
+          "gradePoint" = v."gradePoint",
+          "subjectPosition" = v."subjectPosition",
+          "subjectOrdinal" = v."subjectOrdinal",
+          "updatedAt" = ${nowIso}::timestamp(3)
+        FROM (VALUES ${Prisma.join(values)})
+          AS v("id", "scoresJson", "totalScore", "letterGrade", "gradePoint", "subjectPosition", "subjectOrdinal")
+        WHERE g."id" = v."id"`;
+    }
+  }
+
+  /**
+   * Validate + de-duplicate incoming grade entries. Duplicates for the same
+   * student collapse exactly like the old sequential upserts did: last scores
+   * win, and the last *provided* teacherComment wins.
+   */
+  private normalizeGradeEntries(entries: SaveGradeEntryInput[]) {
+    const byStudent = new Map<
+      string,
+      { studentId: string; scoresJson: string; comment: { value: string | null } | null }
+    >();
+    for (const entry of entries) {
+      if (!entry || typeof entry.studentId !== 'string' || !entry.studentId) {
+        throw new BadRequestException('Each score entry needs a valid studentId.');
+      }
+      if (entry.scores === null || entry.scores === undefined) {
+        throw new BadRequestException(`Scores are missing for student ${entry.studentId}.`);
+      }
+      const prev = byStudent.get(entry.studentId);
+      const comment =
+        entry.teacherComment !== undefined
+          ? { value: String(entry.teacherComment ?? '').trim() || null }
+          : (prev?.comment ?? null);
+      byStudent.set(entry.studentId, {
+        studentId: entry.studentId,
+        scoresJson: JSON.stringify(entry.scores),
+        comment,
+      });
+    }
+    return Array.from(byStudent.values());
+  }
+
+  /**
+   * Upsert raw score entries for one subject+term with set-based
+   * INSERT ... ON CONFLICT statements (1 statement per 500 rows and comment mode)
+   * instead of one round trip per student. Totals/positions are filled in by
+   * recomputeAndRankSubjectTerm right after, inside the same transaction.
+   */
+  private async bulkUpsertSubjectGradeEntries(
+    db: any,
+    subject: { id: string; schoolId: string; classId: string },
+    termId: string,
+    entries: ReturnType<AssessmentsGradingService['normalizeGradeEntries']>,
+  ) {
+    const nowIso = new Date().toISOString();
+    const withComment = entries.filter((e) => e.comment !== null);
+    const withoutComment = entries.filter((e) => e.comment === null);
+
+    const run = async (
+      group: typeof entries,
+      updateComment: boolean,
+    ) => {
+      for (const chunk of chunkArray(group, BULK_WRITE_CHUNK)) {
+        const values = chunk.map(
+          (e) =>
+            Prisma.sql`(${randomUUID()}::text, ${subject.schoolId}::text, ${termId}::text, ${subject.classId}::text, ${subject.id}::text, ${e.studentId}::text, ${e.scoresJson}::jsonb, 0, 'F', 0, ${e.comment?.value ?? null}::text, ${nowIso}::timestamp(3), ${nowIso}::timestamp(3))`,
+        );
+        await db.$executeRaw`
+          INSERT INTO "student_subject_grades"
+            ("id", "schoolId", "termId", "classId", "subjectId", "studentId", "scoresJson",
+             "totalScore", "letterGrade", "gradePoint", "teacherComment", "createdAt", "updatedAt")
+          VALUES ${Prisma.join(values)}
+          ON CONFLICT ("termId", "subjectId", "studentId") DO UPDATE SET
+            "scoresJson" = EXCLUDED."scoresJson",
+            ${updateComment ? Prisma.sql`"teacherComment" = EXCLUDED."teacherComment",` : Prisma.empty}
+            "updatedAt" = EXCLUDED."updatedAt"`;
+      }
+    };
+
+    await run(withComment, true);
+    await run(withoutComment, false);
   }
 
   /**
@@ -1492,9 +1725,22 @@ export class AssessmentsGradingService {
    */
   async getSubjectGradebook(userId: string, subjectId: string, termId?: string) {
     const subject = await this.verifySubjectAccess(userId, subjectId);
-    const { term, terms, sessions: schoolSessions, activeTerm } =
-      await this.resolveTermForSchool(subject.schoolId, termId);
-    const isAdmin = await this.isUserSchoolAdmin(userId, subject.schoolId);
+    return this.buildSubjectGradebook(userId, subject, termId);
+  }
+
+  private async buildSubjectGradebook(
+    userId: string,
+    subject: Awaited<ReturnType<AssessmentsGradingService['verifySubjectAccess']>>,
+    termId?: string,
+    known?: { isAdmin?: boolean },
+  ) {
+    const [{ term, terms, sessions: schoolSessions, activeTerm }, isAdmin] =
+      await Promise.all([
+        this.resolveTermForSchool(subject.schoolId, termId),
+        known?.isAdmin !== undefined
+          ? Promise.resolve(known.isAdmin)
+          : this.isUserSchoolAdmin(userId, subject.schoolId),
+      ]);
     const canEdit =
       isAdmin || (!term.isClosed && (term.isEnabled || term.isCurrent));
     const config = await this.resolveAssessmentConfig(
@@ -1638,71 +1884,56 @@ export class AssessmentsGradingService {
   ) {
     const subject = await this.verifySubjectAccess(userId, subjectId);
     const { term } = await this.resolveTermForSchool(subject.schoolId, dto.termId);
-    await this.assertTermEditableForUser(userId, subject.schoolId, term.id);
-    const config = await this.resolveAssessmentConfig(
-      subject.schoolId,
-      subject.id,
-      subject.school.institutionType,
-    );
+    const [{ isAdmin }, config] = await Promise.all([
+      this.assertTermEditableForUser(userId, subject.schoolId, term.id),
+      this.resolveAssessmentConfig(
+        subject.schoolId,
+        subject.id,
+        subject.school.institutionType,
+      ),
+    ]);
 
     if (!Array.isArray(dto.entries) || dto.entries.length === 0) {
       throw new BadRequestException('No student score entries provided.');
     }
+    const entries = this.normalizeGradeEntries(dto.entries);
 
-    await this.liveRankings.captureBaselineSnapshot(subject.schoolId, term.id);
+    // Baseline must be taken before the write; it is a no-op (no queries) once
+    // this school/term/class already has a baseline in memory.
+    await this.liveRankings.captureBaselineSnapshot(subject.schoolId, term.id, {
+      classId: subject.classId,
+    });
 
     await this.prisma.$transaction(async (tx) => {
-      for (const entry of dto.entries) {
-        await tx.studentSubjectGrade.upsert({
-          where: {
-            termId_subjectId_studentId: {
-              termId: term.id,
-              subjectId: subject.id,
-              studentId: entry.studentId,
-            },
-          },
-          create: {
-            schoolId: subject.schoolId,
-            termId: term.id,
-            classId: subject.classId,
-            subjectId: subject.id,
-            studentId: entry.studentId,
-            scoresJson: entry.scores as any,
-            totalScore: 0,
-            letterGrade: 'F',
-            gradePoint: 0,
-            teacherComment: entry.teacherComment?.trim() || null,
-          },
-          update: {
-            scoresJson: entry.scores as any,
-            teacherComment:
-              entry.teacherComment !== undefined
-                ? entry.teacherComment.trim() || null
-                : undefined,
-          },
-        });
-      }
+      await this.bulkUpsertSubjectGradeEntries(tx, subject, term.id, entries);
 
       // Evaluate totals with optional/unused CA slot awareness + tie-aware ranking across cohort
       await this.recomputeAndRankSubjectTerm(tx, subject, term.id, config);
     });
 
     // Keep class TerminalReportCard broadsheet & GPA/CGPA synchronized
+    // (kept synchronous: report cards / student results read these rows right after a save).
     await this.computeClassBroadsheetAndPositions(subject.classId, term.id, userId);
 
-    // Broadcast real-time SofaScore-style live ranking updates via WebSocket
-    await this.liveRankings.broadcastScoreMutation({
+    const updated = await this.buildSubjectGradebook(userId, subject, term.id, { isAdmin });
+
+    // Broadcast real-time SofaScore-style live ranking updates via WebSocket.
+    // Scheduled last so it runs after the response is sent (it rebuilds the
+    // whole school dataset and nothing in the response depends on it).
+    const broadcastParams = {
       schoolId: subject.schoolId,
       termId: term.id,
-      eventType: 'GRADES_SAVED',
+      eventType: 'GRADES_SAVED' as const,
       subjectId: subject.id,
       subjectName: subject.name,
       classId: subject.classId,
       className: subject.schoolClass?.name,
       updatedCount: dto.entries.length,
-    });
+    };
+    this.runAfterResponse('liveRankings.broadcastScoreMutation(GRADES_SAVED)', () =>
+      this.liveRankings.broadcastScoreMutation(broadcastParams),
+    );
 
-    const updated = await this.getSubjectGradebook(userId, subject.id, term.id);
     return {
       message: `Saved ${dto.entries.length} student grade(s) and updated class positions.`,
       ...updated,
@@ -1952,56 +2183,85 @@ export class AssessmentsGradingService {
     });
     const overallRankByStudent = new Map(overallRanked.map((r) => [r.studentId, r]));
 
-    // Persist TerminalReportCard + StudentProfile CGPA snapshot
-    await this.prisma.$transaction(async (tx) => {
-      for (const item of preliminary) {
-        const rank = overallRankByStudent.get(item.student.studentId);
-        const existingRc = reportCardByStudent.get(item.student.studentId);
-
-        await tx.terminalReportCard.upsert({
-          where: {
-            termId_classId_studentId: {
-              termId: term.id,
-              classId: schoolClass.id,
-              studentId: item.student.studentId,
-            },
-          },
-          create: {
-            schoolId: schoolClass.schoolId,
-            termId: term.id,
-            classId: schoolClass.id,
-            studentId: item.student.studentId,
-            totalScore: item.totalScore,
-            overallAverage: item.overallAverage,
-            gpa: item.gradedCount > 0 ? item.termGpaSummary.gpa : null,
-            cgpa: item.cumulativeSummary.totalUnits > 0 ? item.cumulativeSummary.gpa : null,
-            overallPosition: rank?.positionNumber ?? null,
-            overallOrdinal: rank?.positionOrdinal ?? null,
-            attendancePercent: item.attendancePercent,
-            examEligible: item.examEligible,
-            published: existingRc?.published ?? false,
-          },
-          update: {
-            totalScore: item.totalScore,
-            overallAverage: item.overallAverage,
-            gpa: item.gradedCount > 0 ? item.termGpaSummary.gpa : null,
-            cgpa: item.cumulativeSummary.totalUnits > 0 ? item.cumulativeSummary.gpa : null,
-            overallPosition: rank?.positionNumber ?? null,
-            overallOrdinal: rank?.positionOrdinal ?? null,
-            attendancePercent: item.attendancePercent,
-            examEligible: item.examEligible,
-          },
-        });
-
-        await tx.studentProfile.updateMany({
-          where: { userId: item.student.studentId },
-          data: {
-            cgpa: item.cumulativeSummary.gpa,
-            totalCredits: item.cumulativeSummary.totalUnits,
-          },
-        });
+    // Persist TerminalReportCard + StudentProfile CGPA snapshot.
+    // Set-based writes (1 INSERT..ON CONFLICT + 1 UPDATE..FROM VALUES per 500
+    // students) in one atomic batch, instead of 2 round trips per student.
+    // Same values as the old per-row upsert/updateMany; last entry per student wins.
+    const reportCardWrites = new Map<
+      string,
+      {
+        studentId: string;
+        totalScore: number;
+        overallAverage: number;
+        gpa: number | null;
+        cgpa: number | null;
+        overallPosition: number | null;
+        overallOrdinal: string | null;
+        attendancePercent: number;
+        examEligible: boolean;
+        published: boolean;
+        profileCgpa: number;
+        profileTotalCredits: number;
       }
-    });
+    >();
+    for (const item of preliminary) {
+      const rank = overallRankByStudent.get(item.student.studentId);
+      const existingRc = reportCardByStudent.get(item.student.studentId);
+      reportCardWrites.set(item.student.studentId, {
+        studentId: item.student.studentId,
+        totalScore: item.totalScore,
+        overallAverage: item.overallAverage,
+        gpa: item.gradedCount > 0 ? item.termGpaSummary.gpa : null,
+        cgpa: item.cumulativeSummary.totalUnits > 0 ? item.cumulativeSummary.gpa : null,
+        overallPosition: rank?.positionNumber ?? null,
+        overallOrdinal: rank?.positionOrdinal ?? null,
+        attendancePercent: item.attendancePercent,
+        examEligible: item.examEligible,
+        published: existingRc?.published ?? false,
+        profileCgpa: item.cumulativeSummary.gpa,
+        profileTotalCredits: item.cumulativeSummary.totalUnits,
+      });
+    }
+    const writeRows = Array.from(reportCardWrites.values());
+    if (writeRows.length > 0) {
+      const nowIso = new Date().toISOString();
+      const ops: Prisma.PrismaPromise<number>[] = [];
+      for (const chunk of chunkArray(writeRows, BULK_WRITE_CHUNK)) {
+        const rcValues = chunk.map(
+          (r) =>
+            Prisma.sql`(${randomUUID()}::text, ${schoolClass.schoolId}::text, ${term.id}::text, ${schoolClass.id}::text, ${r.studentId}::text, ${r.totalScore}::double precision, ${r.overallAverage}::double precision, ${r.gpa}::double precision, ${r.cgpa}::double precision, ${r.overallPosition}::integer, ${r.overallOrdinal}::text, ${r.attendancePercent}::double precision, ${r.examEligible}::boolean, ${r.published}::boolean, ${nowIso}::timestamp(3), ${nowIso}::timestamp(3))`,
+        );
+        ops.push(this.prisma.$executeRaw`
+          INSERT INTO "terminal_report_cards"
+            ("id", "schoolId", "termId", "classId", "studentId", "totalScore", "overallAverage",
+             "gpa", "cgpa", "overallPosition", "overallOrdinal", "attendancePercent",
+             "examEligible", "published", "createdAt", "updatedAt")
+          VALUES ${Prisma.join(rcValues)}
+          ON CONFLICT ("termId", "classId", "studentId") DO UPDATE SET
+            "totalScore" = EXCLUDED."totalScore",
+            "overallAverage" = EXCLUDED."overallAverage",
+            "gpa" = EXCLUDED."gpa",
+            "cgpa" = EXCLUDED."cgpa",
+            "overallPosition" = EXCLUDED."overallPosition",
+            "overallOrdinal" = EXCLUDED."overallOrdinal",
+            "attendancePercent" = EXCLUDED."attendancePercent",
+            "examEligible" = EXCLUDED."examEligible",
+            "updatedAt" = EXCLUDED."updatedAt"`);
+
+        const profileValues = chunk.map(
+          (r) =>
+            Prisma.sql`(${r.studentId}::text, ${r.profileCgpa}::double precision, ${r.profileTotalCredits}::integer)`,
+        );
+        ops.push(this.prisma.$executeRaw`
+          UPDATE "student_profiles" AS sp SET
+            "cgpa" = v."cgpa",
+            "totalCredits" = v."totalCredits",
+            "updatedAt" = ${nowIso}::timestamp(3)
+          FROM (VALUES ${Prisma.join(profileValues)}) AS v("userId", "cgpa", "totalCredits")
+          WHERE sp."userId" = v."userId"`);
+      }
+      await this.prisma.$transaction(ops);
+    }
 
     // Assemble sorted rows (by rank, then GPA, then name)
     const rows = preliminary
@@ -3932,6 +4192,7 @@ export class AssessmentsGradingService {
           : {}),
       },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     return this.getSchoolAcademicCalendar(userId, schoolId, term.id);
   }
@@ -3989,6 +4250,7 @@ export class AssessmentsGradingService {
         description: dto.description ? String(dto.description).trim() : null,
       },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     return this.getSchoolAcademicCalendar(userId, schoolId, term.id);
   }
@@ -4056,6 +4318,7 @@ export class AssessmentsGradingService {
             : null,
       },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     return this.getSchoolAcademicCalendar(userId, schoolId, existing.termId);
   }
@@ -4077,6 +4340,7 @@ export class AssessmentsGradingService {
     await this.prisma.schoolCalendarEvent.delete({
       where: { id: existing.id },
     });
+    schoolAcademicCache.invalidate(schoolId);
 
     return this.getSchoolAcademicCalendar(userId, schoolId, existing.termId);
   }
