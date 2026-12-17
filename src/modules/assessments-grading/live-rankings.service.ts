@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
@@ -80,6 +81,7 @@ export class LiveRankingsService {
    * saves immediately surface SofaScore-style rank movements (▲ +2, ▼ -1, NEW).
    */
   private readonly rankSnapshots = new Map<string, SnapshotState>();
+  private readonly logger = new Logger(LiveRankingsService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -113,10 +115,31 @@ export class LiveRankingsService {
    * Capture current rankings as the baseline BEFORE applying a score update,
    * then commit the updated rankings after the write so deltas reflect the latest save.
    */
-  async captureBaselineSnapshot(schoolId: string, termId: string) {
+  async captureBaselineSnapshot(
+    schoolId: string,
+    termId: string,
+    opts?: {
+      /** When given and its baseline already exists, skip the dataset build entirely. */
+      classId?: string;
+      /** Reuse a dataset the caller already computed for this school/term. */
+      dataset?: Awaited<ReturnType<LiveRankingsService['computeSchoolDataset']>>;
+    },
+  ) {
     try {
-      const dataset = await this.computeSchoolDataset(schoolId, termId);
       const schoolKey = this.getSnapshotKey(schoolId, termId, 'SCHOOL');
+      if (
+        !opts?.dataset &&
+        opts?.classId &&
+        this.rankSnapshots.has(schoolKey) &&
+        this.rankSnapshots.has(
+          this.getSnapshotKey(schoolId, termId, `CLASS:${opts.classId}`),
+        )
+      ) {
+        // Baselines already captured: nothing to do, avoid ~10 heavy queries.
+        return;
+      }
+      const dataset =
+        opts?.dataset ?? (await this.computeSchoolDataset(schoolId, termId));
       if (!this.rankSnapshots.has(schoolKey)) {
         const ranked = this.rankRows(dataset.allStudentRows, dataset.isTertiary);
         const map = this.buildRankMap(ranked);
@@ -155,8 +178,11 @@ export class LiveRankingsService {
           });
         }
       }
-    } catch {
+    } catch (err) {
       // Non-critical telemetry snapshot
+      this.logger.warn(
+        `captureBaselineSnapshot failed for school=${schoolId} term=${termId}: ${(err as Error)?.message ?? err}`,
+      );
     }
   }
 
@@ -261,8 +287,11 @@ export class LiveRankingsService {
         movers,
         updatedAt: new Date().toISOString(),
       });
-    } catch {
+    } catch (err) {
       // Never block grade mutations if websocket broadcast encounters transient issues
+      this.logger.warn(
+        `broadcastScoreMutation failed for school=${params.schoolId} term=${params.termId}: ${(err as Error)?.message ?? err}`,
+      );
     }
   }
 
@@ -365,7 +394,7 @@ export class LiveRankingsService {
     const dataset = await this.computeSchoolDataset(schoolId, resolvedTerm.id);
 
     // Ensure a baseline snapshot exists so subsequent saves show rank deltas
-    await this.captureBaselineSnapshot(schoolId, resolvedTerm.id);
+    await this.captureBaselineSnapshot(schoolId, resolvedTerm.id, { dataset });
 
     // Determine role context & enforce student / teacher boundaries
     let activeScope: LiveRankingScope =

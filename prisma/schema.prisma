@@ -674,6 +674,7 @@ model SchoolSubject {
 
   @@index([schoolId, classId])
   @@index([departmentId])
+  @@index([teacherId])
   @@map("school_subjects")
 }
 
@@ -686,6 +687,7 @@ model ClassEnrollment {
   enrolledAt  DateTime    @default(now())
 
   @@unique([classId, studentId])
+  @@index([studentId])
   @@map("class_enrollments")
 }
 
@@ -860,6 +862,7 @@ model User {
   @@index([schoolId, role])
   @@index([referralCode])
   @@index([loginId])
+  @@index([classId])
   @@map("users")
 }
 
@@ -1364,6 +1367,7 @@ model Note {
   @@index([userId])
   @@index([schoolId, classId])
   @@index([processingStatus])
+  @@index([subjectId])
   @@map("notes")
 }
 
@@ -1493,6 +1497,7 @@ model Quiz {
 
   @@index([userId])
   @@index([schoolId, classId])
+  @@index([noteId])
   @@map("quizzes")
 }
 
@@ -1622,6 +1627,7 @@ model StudyTask {
 
   @@index([userId, date])
   @@index([completed, startTime])
+  @@index([studyPlanId])
   @@map("study_tasks")
 }
 
@@ -1704,6 +1710,7 @@ model StudentSubjectGrade {
 
   @@unique([termId, subjectId, studentId])
   @@index([schoolId, termId, classId])
+  @@index([studentId, termId])
   @@map("student_subject_grades")
 }
 
@@ -1735,6 +1742,7 @@ model TerminalReportCard {
 
   @@unique([termId, classId, studentId])
   @@index([schoolId, termId, classId])
+  @@index([studentId, termId])
   @@map("terminal_report_cards")
 }
 
@@ -2733,6 +2741,7 @@ model FinancePayment {
 
   @@index([schoolId, studentId, channel])
   @@index([schoolId, paidAt])
+  @@index([invoiceId])
   @@map("finance_payments")
 }
 

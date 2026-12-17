@@ -50,6 +50,28 @@ export class QuizzesService {
     return quizzes.map((q) => this.formatQuiz(q));
   }
 
+  /**
+   * Counts for the Home screen, so the app doesn't download every quiz (with all questions)
+   * and every note just to show numbers. averagePercentage matches the app's old maths:
+   * the mean of `percentage` over all of the user's quizzes.
+   */
+  async getHomeSummary(userId: string) {
+    if (!userId) return { quizCount: 0, averagePercentage: 0, notesCount: 0 };
+    const [quizAgg, notesCount] = await Promise.all([
+      this.prisma.quiz.aggregate({
+        where: { userId },
+        _count: { _all: true },
+        _avg: { percentage: true },
+      }),
+      this.prisma.note.count({ where: { userId } }),
+    ]);
+    return {
+      quizCount: quizAgg._count._all,
+      averagePercentage: Math.round(quizAgg._avg.percentage ?? 0),
+      notesCount,
+    };
+  }
+
   async findOneById(quizId: string) {
     const quiz = await this.prisma.quiz.findUnique({
       where: { id: String(quizId) },

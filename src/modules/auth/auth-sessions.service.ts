@@ -25,7 +25,7 @@ export type SessionKickListener = (event: {
   reason: string;
 }) => void;
 
-const CACHE_MS = 15_000;
+const CACHE_MS = 30_000; // entries are cleared on sign-in/sign-out/revoke in this process
 
 /**
  * Rule: an account can be signed in on only ONE device per tenant at a time. The same account
