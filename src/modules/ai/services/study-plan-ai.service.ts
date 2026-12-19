@@ -14,6 +14,7 @@ import {
   parseClockTime,
   parseExamDay,
 } from '../../learning/pq-plan/study-plan-links.util.js';
+import { markStudyTasksChanged } from '../../../common/utils/study-task-signal.js';
 
 export interface StudyPlanTaskItem {
   id: string;
@@ -315,6 +316,7 @@ Return ONLY valid JSON in this exact structure:
 
       if (tasksToInsert.length > 0) {
         await this.prisma.studyTask.createMany({ data: tasksToInsert });
+        markStudyTasksChanged();
       }
 
       // Sync courses on user profile

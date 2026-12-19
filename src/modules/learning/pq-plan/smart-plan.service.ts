@@ -19,6 +19,7 @@ import {
   STUDY_TASK_LINK_TYPES,
   StudyTaskLinkType,
 } from './study-plan-links.util.js';
+import { markStudyTasksChanged } from '../../../common/utils/study-task-signal.js';
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                      */
@@ -891,6 +892,7 @@ export class SmartPlanService {
         },
       });
       const planStart = plan.startDate.toISOString().slice(0, 10) <= today ? plan.startDate.toISOString().slice(0, 10) : today;
+      markStudyTasksChanged();
       await tx.studyTask.createMany({
         data: sessions.map((s) => {
           const planTaskId = `smart-${randomUUID().slice(0, 12)}`;
@@ -1243,6 +1245,7 @@ export class SmartPlanService {
         const steps = Array.isArray(meta.steps)
           ? (meta.steps as SessionStep[]).map((s) => ({ ...s, minutes: Math.max(5, Math.round((s.minutes * ratio) / 5) * 5) }))
           : undefined;
+        markStudyTasksChanged();
         await tx.studyTask.update({
           where: { id: t.id },
           data: {

@@ -18,6 +18,7 @@ import {
   STUDY_TASK_LINK_TYPES,
   StudyTaskLinkType,
 } from './study-plan-links.util.js';
+import { markStudyTasksChanged, studyTasksVersion } from '../../../common/utils/study-task-signal.js';
 
 /** A task is moved at most this many times; after that it is flagged for the student. */
 export const MAX_RESCHEDULES = 3;
@@ -314,6 +315,7 @@ export class AdaptivePlanService {
     for (const m of moves) {
       const plan = planById.get(m.task.studyPlanId!);
       const planStartDay = plan ? plan.startDate.toISOString().slice(0, 10) : m.toDay;
+      markStudyTasksChanged();
       await this.prisma.studyTask.update({
         where: { id: m.task.id },
         data: {
@@ -452,8 +454,15 @@ export class AdaptivePlanService {
   // ---------------------------------------------------------------------------
 
   /** Every 10 min: push for tasks starting in the next 10-20 minutes (once per task). */
+  // Skip DB polling until the next task is near (lets Neon scale to zero between reminders).
+  private nextReminderCheckAt = 0;
+  private reminderSeenVersion = -1;
+
   @Cron('*/10 * * * *', { name: 'adaptive-plan-task-reminders' })
   async sendStartingSoonReminders(now = new Date()) {
+    const version = studyTasksVersion();
+    if (version === this.reminderSeenVersion && now.getTime() < this.nextReminderCheckAt) return 0;
+    this.reminderSeenVersion = version;
     try {
       const from = new Date(now.getTime() + 10 * 60_000);
       const to = new Date(now.getTime() + 20 * 60_000);
@@ -481,6 +490,15 @@ export class AdaptivePlanService {
         });
         sent += 1;
       }
+      // Next time worth looking: 20 min before the next pending task, re-checking at least hourly.
+      const next = await this.prisma.studyTask.findFirst({
+        where: { completed: false, reminderSentAt: null, startTime: { gte: to } },
+        orderBy: { startTime: 'asc' },
+        select: { startTime: true },
+      });
+      const hourLater = now.getTime() + 60 * 60_000;
+      const nextDue = next?.startTime ? next.startTime.getTime() - 20 * 60_000 : hourLater;
+      this.nextReminderCheckAt = Math.min(nextDue, hourLater);
       return sent;
     } catch (err) {
       this.logger.warn(`Task reminder cron failed: ${String(err)}`);
@@ -534,6 +552,7 @@ export class AdaptivePlanService {
       throw new BadRequestException('EXAM_TOPIC links need linkMeta.examCode and linkMeta.subject.');
     }
 
+    markStudyTasksChanged();
     const updated = await this.prisma.studyTask.update({
       where: { id: task.id },
       data: {
@@ -556,6 +575,7 @@ export class AdaptivePlanService {
   /** Mark a StudyTask done / not done; mirrors the change into planJson + plan progress. */
   async setCompleted(userId: string, taskId: string, completed: boolean) {
     const task = await this.ownTask(userId, taskId);
+    markStudyTasksChanged();
     const updated = await this.prisma.studyTask.update({
       where: { id: task.id },
       data: { completed, completedAt: completed ? new Date() : null },

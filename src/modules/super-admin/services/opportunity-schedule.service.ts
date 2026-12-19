@@ -26,6 +26,13 @@ export interface PostScheduleSettings {
 export class OpportunityScheduleService {
   private readonly logger = new Logger(OpportunityScheduleService.name);
   private running = false;
+  /**
+   * When the publisher next needs the DB: the earliest scheduled post (or a 6-hour safety
+   * re-check). Querying every minute kept Neon awake 24/7; now it can scale to zero.
+   * 0 = unknown, look it up on the next tick.
+   */
+  private nextCheckAt = 0;
+  private static readonly SAFETY_RECHECK_MS = 6 * 60 * 60_000;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -117,6 +124,7 @@ export class OpportunityScheduleService {
 
   /** at: an ISO time, or empty/"AUTO" for the next free posting time. */
   async schedule(id: string, actorId: string, input: { at?: string | null; notifyUsers?: boolean }) {
+    this.nextCheckAt = 0;
     const item = await this.prisma.curatedOpportunity.findUnique({
       where: { id },
       select: { id: true, status: true, title: true },
@@ -175,6 +183,7 @@ export class OpportunityScheduleService {
   }
 
   async unschedule(id: string, actorId: string) {
+    this.nextCheckAt = 0;
     const updated = await this.prisma.curatedOpportunity.update({
       where: { id },
       data: { scheduledFor: null },
@@ -194,6 +203,7 @@ export class OpportunityScheduleService {
   @Cron('* * * * *', { name: 'scheduled-opportunity-publisher' })
   async publishDue() {
     if (this.running) return;
+    if (this.nextCheckAt && Date.now() < this.nextCheckAt) return;
     this.running = true;
     try {
       const due = await this.prisma.curatedOpportunity.findMany({
@@ -217,7 +227,17 @@ export class OpportunityScheduleService {
           this.logger.error(`Scheduled publish failed for ${item.id}: ${err?.message || err}`);
         }
       }
+      const next = await this.prisma.curatedOpportunity.findFirst({
+        where: { status: OpportunityStatus.PENDING_REVIEW, scheduledFor: { gt: new Date() } },
+        orderBy: { scheduledFor: 'asc' },
+        select: { scheduledFor: true },
+      });
+      const safety = Date.now() + OpportunityScheduleService.SAFETY_RECHECK_MS;
+      // More than 20 due at once: keep draining on the next tick.
+      this.nextCheckAt =
+        due.length >= 20 ? 0 : Math.min(next?.scheduledFor?.getTime() ?? safety, safety);
     } catch (err: any) {
+      this.nextCheckAt = 0;
       this.logger.error(`Scheduled publisher error: ${err?.message || err}`);
     } finally {
       this.running = false;
