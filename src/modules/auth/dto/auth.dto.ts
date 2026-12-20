@@ -12,6 +12,10 @@ export class LoginDto {
   password: string;
   /** Random id the app stores on the device: a remembered device skips the email code. */
   deviceId?: string;
+  /** Pick one account when an email has several (personal + school accounts). */
+  accountId?: string;
+  /** Client can show an account picker; otherwise the server picks a school account. */
+  allowAccountChoice?: boolean;
 }
 
 export class InstitutionLoginDto {
@@ -19,6 +23,10 @@ export class InstitutionLoginDto {
   password: string;
   schoolCode?: string; // Optional: e.g. "UNZ-2026" or slug
   deviceId?: string;
+  /** Pick one account when an email has several (personal + school accounts). */
+  accountId?: string;
+  /** Client can show an account picker; otherwise the server picks a school account. */
+  allowAccountChoice?: boolean;
 }
 
 export class FirstLoginChangePasswordDto {

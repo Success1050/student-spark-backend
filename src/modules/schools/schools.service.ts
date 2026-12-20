@@ -7,6 +7,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { assertPasswordNotUsedBySameEmail } from '../../common/utils/same-email-accounts.util.js';
 import AdmZip from 'adm-zip';
 import * as bcrypt from 'bcryptjs';
 import { SchoolEntitlementsService } from '../entitlements/school-entitlements.service.js';
@@ -1783,9 +1784,8 @@ export class SchoolsService {
     if (dto.email !== undefined && dto.email.trim()) {
       const cleanEmail = requireDeliverableEmail(dto.email, 'Staff email');
       if (cleanEmail !== profile.user.email.toLowerCase()) {
-        const existingEmail = await this.prisma.user.findUnique({
-          where: { email: cleanEmail },
-        });
+        // Same email is fine for a personal account or another school; not twice in this school.
+        const existingEmail = await this.findAccountInSchool(cleanEmail, schoolId);
         if (existingEmail && existingEmail.id !== profile.userId) {
           throw new BadRequestException(
             `Email "${cleanEmail}" is already in use by another account.`,
@@ -2045,7 +2045,9 @@ export class SchoolsService {
     const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
-    const user = await this.prisma.user.findUnique({ where: { email: staffEmail } });
+    // Only an account already in THIS school counts: a personal account or another school's
+    // account with the same email stays separate, and this school gets its own account.
+    const user = await this.findAccountInSchool(staffEmail, schoolId);
     // One email = one role per school. The same email may be used in OTHER schools (new membership).
     const existingStaffTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, staffEmail) : null;
     if (user && assignedRole !== 'SCHOOL_FINANCE' && assignedRole !== 'SCHOOL_ADMIN') {
@@ -2624,7 +2626,8 @@ export class SchoolsService {
     const commonPassword = generateInitialPassword();
     const passwordHash = await bcrypt.hash(commonPassword, 10);
 
-    const user = await this.prisma.user.findUnique({ where: { email: studentEmail } });
+    // Only an account already in THIS school counts (see the staff version above).
+    const user = await this.findAccountInSchool(studentEmail, schoolId);
     // One email = one role per school. The same email may be used in OTHER schools (new membership).
     const existingStudentTenant = user ? await this.assertEmailFreeInSchool(user, schoolId, studentEmail) : null;
     if (user) {
@@ -2811,7 +2814,7 @@ export class SchoolsService {
       ? requireDeliverableEmail(dto.email, 'Student email')
       : undefined;
     if (validatedEmail && validatedEmail !== profile.user.email.toLowerCase()) {
-      const clash = await this.prisma.user.findUnique({ where: { email: validatedEmail }, select: { id: true } });
+      const clash = await this.findAccountInSchool(validatedEmail, schoolId);
       if (clash && clash.id !== profile.userId) {
         throw new BadRequestException(`Email "${validatedEmail}" is already in use by another account.`);
       }
@@ -4012,10 +4015,10 @@ export class SchoolsService {
       throw new NotFoundException('Invalid or inactive SUG/Association invite code.');
     }
 
-    const existingEmail = await this.prisma.user.findUnique({ where: { email } });
+    const existingEmail = await this.findAccountInSchool(email, campaign.schoolId);
     if (existingEmail) {
       throw new BadRequestException(
-        'An account with this email already exists. Please Sign In instead.',
+        'You already have an account at this school with this email. Please Sign In instead.',
       );
     }
 
@@ -4032,6 +4035,8 @@ export class SchoolsService {
     }
 
     await this.assertSeatsAvailable(campaign.schoolId, 'students');
+    // Each account with the same email needs its own password.
+    await assertPasswordNotUsedBySameEmail(this.prisma, email, dto.password);
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const departmentId = dto.departmentId || campaign.departmentId || null;
     const classId = dto.classId || campaign.classId || null;
@@ -4414,9 +4419,20 @@ export class SchoolsService {
     throw new BadRequestException('Could not create a new code. Please try again.');
   }
 
+  /** Used when generating internal (no-email) addresses: those stay unique everywhere. */
   private async isEmailTaken(email: string): Promise<boolean> {
-    const hit = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
+    const hit = await this.prisma.user.findFirst({ where: { email }, select: { id: true } });
     return Boolean(hit);
+  }
+
+  /**
+   * The account using this email inside one school, if any. One email may have a personal
+   * account plus one account per school, but never two accounts in the same school.
+   */
+  async findAccountInSchool(email: string, schoolId: string) {
+    return this.prisma.user.findFirst({
+      where: { email, OR: [{ schoolId }, { memberships: { some: { schoolId } } }] },
+    });
   }
 
   /** A parent link code not used by any student yet. */

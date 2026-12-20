@@ -275,10 +275,15 @@ export class SchoolAdminsService {
     const school = await this.prisma.school.findUnique({ where: { id: schoolId }, select: { id: true, name: true, schoolCode: true } });
     if (!school) throw new NotFoundException('School not found');
 
-    const existing = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
+    // The same email may have a personal account or accounts at other schools; only this
+    // school must not already use it.
+    const existing = await this.prisma.user.findFirst({
+      where: { email, OR: [{ schoolId }, { memberships: { some: { schoolId } } }] },
+      select: { id: true },
+    });
     if (existing) {
       throw new ConflictException(
-        `"${email}" already has a StudentSpark account. Use a different email for the new admin.`,
+        `"${email}" is already used by someone in this school. Use a different email for the new admin.`,
       );
     }
     // Admins take a staff seat on the school's plan.

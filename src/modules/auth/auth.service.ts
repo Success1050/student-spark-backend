@@ -27,6 +27,10 @@ import { EmailNotificationProvider } from '../notifications/providers/email-noti
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AuthSessionsService } from './auth-sessions.service.js';
 import {
+  assertPasswordNotUsedBySameEmail,
+  describeAccountForPicker,
+} from '../../common/utils/same-email-accounts.util.js';
+import {
   INDEPENDENT_FEATURE_CATALOG,
   SCHOOL_MODULE_CATALOG,
   SchoolEntitlementsService,
@@ -300,10 +304,6 @@ export class AuthService {
     }
     requireDeliverableEmail(email);
 
-    const existing = await this.prisma.user.findUnique({ where: { email } });
-    if (existing) {
-      throw new ConflictException('An account with this email already exists');
-    }
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const uniqueRefCode = `SPARK-${randomUUID().slice(0, 6).toUpperCase()}`;
@@ -357,6 +357,23 @@ export class AuthService {
       schoolId = null;
       classId = null;
     }
+    // One email = one personal account + one account per school. Only a clash in the same
+    // place (personal, or this school) blocks sign-up.
+    const existing = await this.prisma.user.findFirst({
+      where: schoolId
+        ? { email, OR: [{ schoolId }, { memberships: { some: { schoolId } } }] }
+        : { email, schoolId: null, memberships: { none: {} } },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictException(
+        schoolId
+          ? 'You already have an account at this school with this email. Sign in instead.'
+          : 'You already have a personal account with this email. Sign in instead.',
+      );
+    }
+    // Each account with the same email needs its own password.
+    await assertPasswordNotUsedBySameEmail(this.prisma, email, dto.password);
     if (schoolId) await this.assertStudentSeatFree(schoolId);
 
     const createdUser = await this.prisma.user.create({
@@ -590,6 +607,39 @@ export class AuthService {
     };
   }
 
+  /**
+   * One email can own a personal account and one account per school. Keep the accounts whose
+   * password matches, then pick: the requested accountId, the only match, a picker (when the
+   * client supports it) or, for older clients, the newest school account.
+   */
+  private async resolvePasswordAccount(
+    candidates: any[],
+    password: string,
+    opts: { accountId?: string; allowAccountChoice?: boolean },
+  ): Promise<{ user: any } | { choice: ReturnType<typeof describeAccountForPicker>[] } | null> {
+    const withPassword = candidates.filter((u) => u.passwordHash).slice(0, 10);
+    const matched: any[] = [];
+    for (const u of withPassword) {
+      if (await bcrypt.compare(password, u.passwordHash)) matched.push(u);
+    }
+    if (opts.accountId) {
+      const picked = matched.find((u) => u.id === opts.accountId);
+      return picked ? { user: picked } : null;
+    }
+    if (matched.length === 0) return null;
+    if (matched.length === 1) return { user: matched[0] };
+    if (opts.allowAccountChoice) {
+      return { choice: matched.map((u) => describeAccountForPicker(u)) };
+    }
+    const schoolFirst = [...matched].sort((a, b) => {
+      const aSchool = a.schoolId || a.memberships?.length ? 1 : 0;
+      const bSchool = b.schoolId || b.memberships?.length ? 1 : 0;
+      if (aSchool !== bSchool) return bSchool - aSchool;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+    return { user: schoolFirst[0] };
+  }
+
   async login(dto: LoginDto) {
     const rawIdentifier = dto.email?.trim();
     if (!rawIdentifier || !dto.password) {
@@ -599,7 +649,7 @@ export class AuthService {
     const email = rawIdentifier.toLowerCase();
     // Parents who joined by phone sign in with it (0803..., +234 803... all match the stored +234...).
     const phone = rawIdentifier.includes('@') ? null : normalizeNigerianPhone(rawIdentifier);
-    const user = await this.prisma.user.findFirst({
+    const candidates = await this.prisma.user.findMany({
       where: {
         deletedAt: null,
         OR: [
@@ -614,27 +664,37 @@ export class AuthService {
         school: true,
         memberships: { include: { school: true } },
       },
+      take: 10,
     });
-    if (!user) {
+    if (candidates.length === 0) {
       throw new UnauthorizedException('Invalid email or password');
-    }
-    if (!user.passwordHash) {
-      throw new UnauthorizedException(
-        'This account was created with Google. Tap "Continue with Google" to sign in, or use Forgot Password to set a password.',
-      );
     }
 
-    const isValid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!isValid) {
+    const resolved = await this.resolvePasswordAccount(candidates, dto.password, dto);
+    if (!resolved) {
+      if (!dto.accountId && candidates.every((u) => !u.passwordHash)) {
+        throw new UnauthorizedException(
+          'This account was created with Google. Tap "Continue with Google" to sign in, or use Forgot Password to set a password.',
+        );
+      }
       throw new UnauthorizedException('Invalid email or password');
     }
+    if ('choice' in resolved) {
+      return {
+        success: true,
+        needsAccountChoice: true,
+        accounts: resolved.choice,
+        message: 'This email has more than one StudentSpark account. Choose the one to open.',
+      };
+    }
+    const user = resolved.user;
 
     // Which school is this sign-in for? A school login ID picks that school; an email picks the default.
     const idLower = rawIdentifier.toLowerCase();
     const chosenMembership =
-      user.memberships?.find((m) => (m.loginId || '').toLowerCase() === idLower) ||
-      (phone ? user.memberships?.find((m) => m.loginId === phone) : undefined) ||
-      user.memberships?.find((m) => m.isDefault) ||
+      user.memberships?.find((m: any) => (m.loginId || '').toLowerCase() === idLower) ||
+      (phone ? user.memberships?.find((m: any) => m.loginId === phone) : undefined) ||
+      user.memberships?.find((m: any) => m.isDefault) ||
       user.memberships?.[0] ||
       null;
 
@@ -969,26 +1029,57 @@ export class AuthService {
     let targetMembership: any = null;
 
     if (isEmail) {
-      targetUser = await this.prisma.user.findUnique({
-        where: { email: lowerIdentifier },
+      // One email can have a personal account and one account per school.
+      const code = dto.schoolCode?.trim();
+      const candidates = await this.prisma.user.findMany({
+        where: {
+          email: lowerIdentifier,
+          deletedAt: null,
+          ...(code
+            ? {
+                OR: [
+                  { school: { OR: [{ schoolCode: code.toUpperCase() }, { slug: code.toLowerCase() }] } },
+                  {
+                    memberships: {
+                      some: { school: { OR: [{ schoolCode: code.toUpperCase() }, { slug: code.toLowerCase() }] } },
+                    },
+                  },
+                ],
+              }
+            : {}),
+        },
         include: {
-          memberships: {
-            include: {
-              school: true,
-            },
-          },
+          memberships: { include: { school: true } },
           school: true,
           studentProfile: true,
           teacherProfile: true,
         },
+        take: 10,
       });
+      if (candidates.length > 0 && candidates.every((u) => !u.passwordHash)) {
+        throw new UnauthorizedException(
+          'This account was created with Google. Tap "Continue with Google" to sign in, or use Forgot Password to set a password.',
+        );
+      }
+      const resolved = await this.resolvePasswordAccount(candidates, dto.password, dto);
+      if (resolved && 'choice' in resolved) {
+        return {
+          success: true,
+          needsAccountChoice: true,
+          accounts: resolved.choice,
+          message: 'This email has more than one StudentSpark account. Choose the one to open.',
+        };
+      }
+      // Wrong password / unknown email falls through to the shared "Invalid credentials" check.
+      targetUser = resolved?.user ?? candidates[0] ?? null;
+      if (!resolved && targetUser) targetUser = { ...targetUser, __passwordMismatch: true };
 
       if (targetUser && targetUser.memberships?.length > 0) {
         if (dto.schoolCode?.trim()) {
-          const code = dto.schoolCode.trim().toUpperCase();
+          const schoolCode = dto.schoolCode.trim().toUpperCase();
           targetMembership = targetUser.memberships.find(
             (m: any) =>
-              m.school.schoolCode === code ||
+              m.school.schoolCode === schoolCode ||
               m.school.slug === dto.schoolCode?.trim().toLowerCase(),
           );
         }
@@ -1063,7 +1154,8 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials. Check your Email/ID and password.');
     }
 
-    const isValidPassword = await bcrypt.compare(dto.password, targetUser.passwordHash);
+    const isValidPassword =
+      !targetUser.__passwordMismatch && (await bcrypt.compare(dto.password, targetUser.passwordHash));
     if (!isValidPassword) {
       throw new UnauthorizedException('Invalid credentials. Check your Email/ID and password.');
     }
@@ -1098,6 +1190,8 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('User not found');
     }
+    // Each account with the same email needs its own password.
+    await assertPasswordNotUsedBySameEmail(this.prisma, user.email, newPassword, user.id);
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
 
@@ -1354,12 +1448,27 @@ export class AuthService {
       const googlePicture =
         typeof idPayload.picture === 'string' ? idPayload.picture.trim() : '';
 
-      const existing = await this.prisma.user.findUnique({
-        where: { email: rawEmail },
+      // Google signs in to the PERSONAL account for this email (one email can also have
+      // school accounts, which use email + password instead).
+      const existing = await this.prisma.user.findFirst({
+        where: { email: rawEmail, schoolId: null, memberships: { none: {} } },
+        orderBy: { createdAt: 'asc' },
         include: {
           memberships: { select: { id: true, schoolId: true, role: true } },
         },
       });
+      if (!existing) {
+        const schoolAccount = await this.prisma.user.findFirst({
+          where: { email: rawEmail, deletedAt: null },
+          select: { id: true },
+        });
+        if (schoolAccount) {
+          return this.appendQueryParams(redirectUri, {
+            error:
+              'This email is used for a school account. Sign in with your email and password instead of Google.',
+          });
+        }
+      }
 
       let targetUserId: string;
       let isNewUser = false;

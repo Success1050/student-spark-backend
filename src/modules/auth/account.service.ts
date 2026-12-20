@@ -10,6 +10,10 @@ import * as bcrypt from 'bcryptjs';
 import { randomInt, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { isDeliverableEmail, normalizeNigerianPhone } from '../../common/utils/credentials.util.js';
+import {
+  assertPasswordNotUsedBySameEmail,
+  describeAccountForPicker,
+} from '../../common/utils/same-email-accounts.util.js';
 import { EmailNotificationProvider } from '../notifications/providers/email-notification.provider.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { AuthSessionsService } from './auth-sessions.service.js';
@@ -265,7 +269,7 @@ export class AccountService {
     }
   }
 
-  async resetPassword(dto: { ticket?: string; code?: string; newPassword?: string }) {
+  async resetPassword(dto: { ticket?: string; code?: string; newPassword?: string; accountId?: string }) {
     const ticket = String(dto?.ticket || '').trim();
     const code = String(dto?.code || '').trim();
     if (!ticket || !code) throw new BadRequestException('Enter the 6-digit code from your email.');
@@ -305,29 +309,56 @@ export class AccountService {
       );
     }
 
+    // One email can own a personal account and accounts at different schools, each with its own
+    // password. The code proves the inbox; then the person picks WHICH account to reset.
+    let targetUserId = otp.userId;
+    if (isDeliverableEmail(otp.user.email)) {
+      const sameEmail = await this.prisma.user.findMany({
+        where: { email: otp.user.email, deletedAt: null },
+        include: { school: true, memberships: { include: { school: true } } },
+        orderBy: { createdAt: 'asc' },
+        take: 10,
+      });
+      if (sameEmail.length > 1) {
+        const requested = String(dto?.accountId || '').trim();
+        if (!requested) {
+          return {
+            success: true,
+            needsAccountChoice: true,
+            accounts: sameEmail.map((u) => describeAccountForPicker(u)),
+            message: 'This email has more than one StudentSpark account. Choose the one to reset.',
+          };
+        }
+        if (!sameEmail.some((u) => u.id === requested)) throw new BadRequestException(BAD_CODE_MESSAGE);
+        targetUserId = requested;
+      }
+    }
+    await assertPasswordNotUsedBySameEmail(this.prisma, otp.user.email, newPassword, targetUserId);
+
     const passwordHash = await bcrypt.hash(newPassword, 10);
     await this.prisma.$transaction([
       this.prisma.user.update({
-        where: { id: otp.userId },
+        where: { id: targetUserId },
         data: { passwordHash, mustChangePassword: false },
       }),
       this.prisma.membership.updateMany({
-        where: { userId: otp.userId },
+        where: { userId: targetUserId },
         data: { mustChangePassword: false },
       }),
       // Accounts waiting for their first sign-in are now set up.
       this.prisma.membership.updateMany({
-        where: { userId: otp.userId, status: 'PENDING_FIRST_LOGIN' },
+        where: { userId: targetUserId, status: 'PENDING_FIRST_LOGIN' },
         data: { status: 'ACTIVE' },
       }),
+      // The code is used up (it was issued for this email, whichever account it was stored on).
       this.prisma.loginOtp.updateMany({
-        where: { userId: otp.userId, purpose: PASSWORD_RESET_PURPOSE, isUsed: false },
+        where: { userId: { in: [otp.userId, targetUserId] }, purpose: PASSWORD_RESET_PURPOSE, isUsed: false },
         data: { isUsed: true },
       }),
-      this.prisma.refreshToken.deleteMany({ where: { userId: otp.userId } }),
+      this.prisma.refreshToken.deleteMany({ where: { userId: targetUserId } }),
     ]);
     // Sign out everywhere: old sessions must not survive a password reset.
-    await this.sessions.revokeAll(otp.userId, 'RESET').catch(() => undefined);
+    await this.sessions.revokeAll(targetUserId, 'RESET').catch(() => undefined);
 
     void this.emailProvider
       .sendEmail({

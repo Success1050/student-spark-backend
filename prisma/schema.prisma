@@ -697,7 +697,9 @@ model ClassEnrollment {
 
 model User {
   id                          String                @id @default(uuid())
-  email                       String                @unique
+  /// One email can have a personal account (schoolId null) plus one account per school.
+  /// Uniqueness: (email, schoolId) by DB; personal accounts (schoolId null) checked in code.
+  email                       String
   passwordHash                String?
   fullName                    String?
   username                    String?
@@ -859,6 +861,8 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([email, schoolId])
+  @@index([email])
   @@index([schoolId, role])
   @@index([referralCode])
   @@index([loginId])

@@ -219,7 +219,10 @@ export class SuperAdminAuthService {
       throw new BadRequestException('Email and password are required');
     }
 
-    const user = await this.prisma.user.findUnique({ where: { email } });
+    // One email can own several accounts; the platform-admin one is what matters here.
+    const user =
+      (await this.prisma.user.findFirst({ where: { email, role: 'SUPER_ADMIN' } })) ??
+      (await this.prisma.user.findFirst({ where: { email } }));
 
     if (
       !user ||

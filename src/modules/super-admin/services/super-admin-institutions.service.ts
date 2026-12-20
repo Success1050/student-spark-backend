@@ -417,14 +417,8 @@ export class SuperAdminInstitutionsService {
       institutionType === InstitutionType.UNIVERSITY ||
       institutionType === InstitutionType.POLYTECHNIC;
 
-    const existingAdmin = await this.prisma.user.findUnique({
-      where: { email: adminEmail },
-    });
-    if (existingAdmin) {
-      throw new ConflictException(
-        `A user with email "${adminEmail}" already exists.`,
-      );
-    }
+    // A brand-new school has no accounts yet, so the admin email is always free here. The same
+    // email may also have a personal account or accounts at other schools: those stay separate.
 
     const financeEmail = dto.includeFinanceOfficer
       ? dto.financeEmail?.trim().toLowerCase()
@@ -440,14 +434,6 @@ export class SuperAdminInstitutionsService {
       if (financeEmail === adminEmail) {
         throw new BadRequestException(
           'Admin email and Finance Officer email must be different.',
-        );
-      }
-      const existingFinance = await this.prisma.user.findUnique({
-        where: { email: financeEmail },
-      });
-      if (existingFinance) {
-        throw new ConflictException(
-          `A user with email "${financeEmail}" already exists.`,
         );
       }
     }

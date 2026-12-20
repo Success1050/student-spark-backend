@@ -727,15 +727,21 @@ export class ParentPortalService {
     let email = hasEmail ? requireDeliverableEmail(dto.parentEmail, 'Parent email') : '';
     const contactLabel = hasEmail ? email : (phone as string);
 
+    // A personal (independent) account with this email stays separate: the school gets its own
+    // parent account. Reuse only this school's account, or a parent account from another school.
     let parentUser = hasEmail
-      ? await this.prisma.user.findUnique({ where: { email } })
+      ? ((await this.prisma.user.findFirst({ where: { email, deletedAt: null, schoolId: caller.schoolId } })) ??
+        (await this.prisma.user.findFirst({
+          where: { email, deletedAt: null, role: UserRole.PARENT, schoolId: { not: null } },
+          orderBy: { createdAt: 'asc' },
+        })))
       : await this.prisma.user.findFirst({
           where: { deletedAt: null, OR: [{ loginId: phone }, { memberships: { some: { loginId: phone } } }] },
         });
     if (!parentUser && !hasEmail) {
       email = (
         await resolveAccountEmail(null, phone, 'Parent email', async (e) =>
-          Boolean(await this.prisma.user.findUnique({ where: { email: e }, select: { id: true } })),
+          Boolean(await this.prisma.user.findFirst({ where: { email: e }, select: { id: true } })),
         )
       ).email;
     }

@@ -205,6 +205,8 @@ export class SuperAdminCreditsController {
     if (!userId && dto?.email) {
       const u = await this.prisma.user.findFirst({
         where: { email: { equals: String(dto.email).trim(), mode: 'insensitive' } },
+        // One email can have several accounts: prefer the personal one (no school).
+        orderBy: [{ schoolId: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
         select: { id: true },
       });
       if (!u) throw new BadRequestException('No user with that email.');

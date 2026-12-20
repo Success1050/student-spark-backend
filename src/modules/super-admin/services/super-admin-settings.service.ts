@@ -256,7 +256,8 @@ export class SuperAdminSettingsService {
       throw new BadRequestException('Operator full name and email are required');
     }
 
-    const existing = await this.prisma.user.findUnique({ where: { email } });
+    // Platform operators must use an email no other account uses.
+    const existing = await this.prisma.user.findFirst({ where: { email } });
     if (existing) {
       throw new ConflictException(`Email "${email}" is already registered`);
     }

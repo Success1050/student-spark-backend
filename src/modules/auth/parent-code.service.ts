@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { MembershipStatus, UserRole } from '@prisma/client';
+import { assertPasswordNotUsedBySameEmail } from '../../common/utils/same-email-accounts.util.js';
 import * as bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service.js';
@@ -129,15 +130,25 @@ export class ParentCodeService {
     if (phoneTaken) throw new ConflictException(PHONE_TAKEN);
 
     const { email, hasEmail } = await resolveAccountEmail(body?.email, phone, 'Email', async (e) =>
-      Boolean(await this.prisma.user.findUnique({ where: { email: e }, select: { id: true } })),
+      Boolean(await this.prisma.user.findFirst({ where: { email: e }, select: { id: true } })),
     );
     if (hasEmail) {
-      const emailTaken = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
+      // A personal account with this email doesn't block a school parent account.
+      const emailTaken = await this.prisma.user.findFirst({
+        where: {
+          email,
+          deletedAt: null,
+          OR: [{ schoolId: student.schoolId }, { role: UserRole.PARENT, schoolId: { not: null } }],
+        },
+        select: { id: true },
+      });
       if (emailTaken) {
         throw new ConflictException('This email already has an account. Sign in, then use “Link another child”.');
       }
     }
 
+    // Each account with the same email needs its own password.
+    if (hasEmail) await assertPasswordNotUsedBySameEmail(this.prisma, email, password);
     const passwordHash = await bcrypt.hash(password, 10);
     const schoolId = student.schoolId;
     let created: { userId: string; membershipId: string; linkId: string };

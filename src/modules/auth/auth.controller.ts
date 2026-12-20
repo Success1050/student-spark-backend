@@ -207,7 +207,7 @@ export class AuthController {
   @Public()
   @Post('auth/reset-password')
   @AuditAction('PASSWORD_RESET', 'User')
-  resetPassword(@Body() body: { ticket?: string; code?: string; newPassword?: string }) {
+  resetPassword(@Body() body: { ticket?: string; code?: string; newPassword?: string; accountId?: string }) {
     return this.accountService.resetPassword(body);
   }
 
