@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { PrismaService } from '../../database/prisma.service.js';
 
-export const DEFAULT_SUPPORT_EMAIL = 'successtravel31@gmail.com';
+export const DEFAULT_SUPPORT_EMAIL = 'success@studentspark.online';
 export const DEFAULT_SUPPORT_PHONE = '+2348128032967';
 
 export interface SupportContact {
