@@ -431,6 +431,8 @@ model School {
 
   academicUnits             AcademicUnit[]
   departments               Department[]
+  staffAttendance           StaffAttendance[]
+  staffAttendanceSettings   StaffAttendanceSettings?
   memberships               Membership[]
   teacherProfiles           TeacherProfile[]
   studentProfiles           StudentProfile[]
@@ -800,6 +802,7 @@ model User {
   notifications                 Notification[]
   memberships                   Membership[]
   teacherProfile                TeacherProfile?
+  staffAttendance               StaffAttendance[]
   studentProfile                StudentProfile?
   cbtSubmissions                CbtSubmission[]
   auditLogs                     AuditLog[]
@@ -3434,4 +3437,53 @@ model SupportTicketMessage {
 
   @@index([ticketId])
   @@map("support_ticket_messages")
+}
+
+// ============================================================================
+// STAFF DAILY SIGN-IN (teacher attendance)
+// ============================================================================
+
+/// One row per staff member per school day (Africa/Lagos date). Proof of presence is the
+/// rotating 4-digit code on the Staff Sign-in Board, phone location, or an admin marking.
+model StaffAttendance {
+  id            String    @id @default(uuid())
+  schoolId      String
+  school        School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "YYYY-MM-DD" in Africa/Lagos.
+  date          String
+  signedInAt    DateTime
+  signedOutAt   DateTime?
+  /// CODE | LOCATION | ADMIN
+  signInMethod  String
+  signOutMethod String?
+  isLate        Boolean   @default(false)
+  note          String?
+  markedById    String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([schoolId, userId, date])
+  @@index([schoolId, date])
+  @@index([userId])
+  @@map("staff_attendance")
+}
+
+/// Per-school settings for staff sign-in. codeSecret is never returned by the API.
+model StaffAttendanceSettings {
+  id               String   @id @default(uuid())
+  schoolId         String   @unique
+  school           School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  /// "HH:mm" Africa/Lagos.
+  resumeTime       String   @default("08:00")
+  lateGraceMinutes Int      @default(0)
+  latitude         Float?
+  longitude        Float?
+  radiusMeters     Int      @default(150)
+  codeSecret       String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("staff_attendance_settings")
 }

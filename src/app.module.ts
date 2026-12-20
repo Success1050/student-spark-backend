@@ -25,6 +25,7 @@ import { ReferralsWalletModule } from './modules/referrals-wallet/referrals-wall
 import { MarketplaceModule } from './modules/marketplace/marketplace.module.js';
 import { SchoolsModule } from './modules/schools/schools.module.js';
 import { AttendanceModule } from './modules/attendance/attendance.module.js';
+import { StaffAttendanceModule } from './modules/staff-attendance/staff-attendance.module.js';
 import { AssessmentsGradingModule } from './modules/assessments-grading/assessments-grading.module.js';
 import { CommunitiesModule } from './modules/communities/communities.module.js';
 import { GamesModule } from './modules/games/games.module.js';
@@ -77,6 +78,7 @@ import { AuditLogInterceptor } from './common/interceptors/audit-log.interceptor
     MarketplaceModule,
     SchoolsModule,
     AttendanceModule,
+    StaffAttendanceModule,
     AssessmentsGradingModule,
     CommunitiesModule,
     GamesModule,
